@@ -1,10 +1,7 @@
 ############################
 # STEP 1: Build executable binary
 ############################
-FROM harness0.harness.io/oci/docker_artifacts/rf-curated/golang:1.26.10-alpine3.24-curated AS builder
-
-# Pin Go toolchain so the binary embeds stdlib 1.26.11 (FFM-13244 customer Qualys findings).
-ENV GOTOOLCHAIN=go1.26.11
+FROM harness0.harness.io/oci/docker_artifacts/rf-curated/golang:1.26.11-alpine3.24-curated AS builder
 
 # Curated alpine image runs as a non-root user and lacks make/git, which the Makefile needs
 USER root
