@@ -67,6 +67,9 @@ func NewEchoAuthMiddleware(secret []byte, bypassAuth bool) echo.MiddlewareFunc {
 			}
 
 			if claims, ok := token.Claims.(*domain.Claims); ok && token.Valid {
+				if err := validateAPIKeyType(c, claims); err != nil {
+					return nil, err
+				}
 				c.Set(tokenClaims.String(), claims)
 				return nil, nil
 			}
@@ -124,6 +127,19 @@ func skipValidateEnv(c echo.Context, bypassAuth bool) bool {
 	default:
 		return urlPath == "/metrics" && c.Request().Method == http.MethodGet
 	}
+}
+
+func validateAPIKeyType(c echo.Context, claims *domain.Claims) error {
+	switch c.Path() {
+	case "/client/env/:environment_uuid/feature-configs",
+		"/client/env/:environment_uuid/feature-configs/:identifier",
+		"/client/env/:environment_uuid/target-segments",
+		"/client/env/:environment_uuid/target-segments/:identifier":
+		if claims.KeyType != domain.APIKeyTypeServer {
+			return errors.New("you cannot access resource")
+		}
+	}
+	return nil
 }
 
 // NewEchoRequestIDMiddleware returns an echo middleware that either uses a

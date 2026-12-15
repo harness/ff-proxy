@@ -77,6 +77,17 @@ func (r RemoteConfig) AuthConfig() map[domain.AuthAPIKey]string {
 	return authConfig
 }
 
+// AuthKeyTypes returns the SDK type for each hashed API key.
+func (r RemoteConfig) AuthKeyTypes() map[domain.AuthAPIKey]domain.APIKeyType {
+	keyTypes := make(map[domain.AuthAPIKey]domain.APIKeyType)
+	for _, env := range r.projEnvInfo {
+		for hashedKey, keyType := range env.APIKeyTypes {
+			keyTypes[domain.NewAuthAPIKey(hashedKey)] = keyType
+		}
+	}
+	return keyTypes
+}
+
 // Tokens returns the map of environment ids to auth tokens that was retrieved from the Feature Flags Service
 func (r RemoteConfig) Tokens() map[string]string {
 	tokens := make(map[string]string)
@@ -143,6 +154,7 @@ type EnvironmentDetails struct {
 	EnvironmentID         string
 	ProjectIdentifier     string
 	HashedAPIKeys         []string
+	APIKeyTypes           map[string]domain.APIKeyType
 	APIKey                string
 	Token                 string
 	Targets               []domain.Target
@@ -165,11 +177,15 @@ func (r RemoteConfig) getConfigForKey(ctx context.Context, apiKey string) (Envir
 	}
 
 	// get hashed api keys for environment
-	apiKeys, err := getAPIKeys(ctx, r.accountIdentifier, r.orgIdentifier, projectIdentifier, environmentIdentifier, r.adminService)
+	apiKeys, err := getAPIKeyDetails(ctx, r.accountIdentifier, r.orgIdentifier, projectIdentifier, environmentIdentifier, r.adminService)
 	if err != nil {
 		return EnvironmentDetails{}, err
 	}
-	envInfo.HashedAPIKeys = apiKeys
+	envInfo.APIKeyTypes = make(map[string]domain.APIKeyType, len(apiKeys))
+	for _, key := range apiKeys {
+		envInfo.HashedAPIKeys = append(envInfo.HashedAPIKeys, string(key.Key))
+		envInfo.APIKeyTypes[string(key.Key)] = key.Type
+	}
 
 	// get targets for environment
 	var targets []domain.Target
@@ -217,6 +233,19 @@ func GetTargets(ctx context.Context, accountIdentifier, orgIdentifier, projectId
 
 // getAPIKeys retrieves the hashed api keys for an environment
 func getAPIKeys(ctx context.Context, accountIdentifier, orgIdentifier, projectIdentifier, environmentIdentifier string, adminService adminService) ([]string, error) {
+	keys, err := getAPIKeyDetails(ctx, accountIdentifier, orgIdentifier, projectIdentifier, environmentIdentifier, adminService)
+	if err != nil {
+		return []string{}, err
+	}
+
+	apiKeys := make([]string, 0, len(keys))
+	for _, key := range keys {
+		apiKeys = append(apiKeys, string(key.Key))
+	}
+	return apiKeys, nil
+}
+
+func getAPIKeyDetails(ctx context.Context, accountIdentifier, orgIdentifier, projectIdentifier, environmentIdentifier string, adminService adminService) ([]domain.AuthKey, error) {
 	apiKeysInput := services.PageAPIKeysInput{
 		AccountIdentifier:     accountIdentifier,
 		OrgIdentifier:         orgIdentifier,
@@ -227,17 +256,20 @@ func getAPIKeys(ctx context.Context, accountIdentifier, orgIdentifier, projectId
 	}
 
 	done := false
-	apiKeys := []string{}
+	apiKeys := []domain.AuthKey{}
 	for !done {
 		result, err := adminService.PageAPIKeys(ctx, apiKeysInput)
 		done = result.Finished
 		if err != nil {
-			return []string{}, fmt.Errorf("failed to get api keys: %s", err)
+			return []domain.AuthKey{}, fmt.Errorf("failed to get api keys: %s", err)
 		}
 
 		for _, key := range result.APIKeys {
 			if key.Key != nil {
-				apiKeys = append(apiKeys, *key.Key)
+				apiKeys = append(apiKeys, domain.AuthKey{
+					Key:  domain.AuthAPIKey(*key.Key),
+					Type: domain.APIKeyType(strings.ToLower(string(key.Type))),
+				})
 			}
 		}
 		apiKeysInput.PageNumber++
