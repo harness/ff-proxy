@@ -187,6 +187,24 @@ func TestRefreshCoalescerDetachesFetchContext(t *testing.T) {
 	wg.Wait()
 }
 
+func TestRefreshCoalescerRecoversPanicAndAllowsRetry(t *testing.T) {
+	coalescer := newRefreshCoalescer()
+	calls := 0
+
+	err := coalescer.do(context.Background(), refreshMessage(1), func(_ context.Context, _ domain.SSEMessage) error {
+		calls++
+		panic("boom")
+	})
+	require.EqualError(t, err, "refresh panic: boom")
+
+	err = coalescer.do(context.Background(), refreshMessage(1), func(_ context.Context, _ domain.SSEMessage) error {
+		calls++
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, calls)
+}
+
 func drainRefreshCalls(calls <-chan int) []int {
 	var versions []int
 	for version := range calls {
