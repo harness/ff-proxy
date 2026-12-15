@@ -89,6 +89,14 @@ func (k *KeyValCache) Set(ctx context.Context, key string, value interface{}) er
 	return nil
 }
 
+// SetSerialized stores an already marshaled value without encoding it again.
+func (k *KeyValCache) SetSerialized(ctx context.Context, key string, value []byte) error {
+	if err := k.redisClient.Set(ctx, key, value, k.ttl).Err(); err != nil {
+		return fmt.Errorf("%w: KeyValCache.SetSerialized failed for key: %q", err, key)
+	}
+	return nil
+}
+
 // Get gets a value from the cache specified by the key
 func (k *KeyValCache) Get(ctx context.Context, key string, value interface{}) error {
 	b, err := k.redisClient.Get(ctx, key).Bytes()

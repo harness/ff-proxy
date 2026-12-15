@@ -300,7 +300,7 @@ func init() {
 	flag.IntVar(&redisDB, redisDBFlag, 0, "Database to be selected after connecting to the server.")
 	flag.BoolVar(&hashCacheLatestOnly, hashCacheLatestOnlyFlag, false, "retain only the latest local snapshot per Redis collection key")
 	flag.IntVar(&hashCacheMaxEntries, hashCacheMaxEntriesFlag, 0, "soft ceiling on local HashCache key count (LRU eviction). Works with/without latest-only. 0 disables")
-	flag.Int64Var(&hashCacheMaxBytes, hashCacheMaxBytesFlag, 0, "soft ceiling on local HashCache payload bytes from Set marshal size (LRU). Only with hash-cache-latest-only. 0 disables")
+	flag.Int64Var(&hashCacheMaxBytes, hashCacheMaxBytesFlag, 0, "soft ceiling on local HashCache payload bytes (LRU). Get-fill computes sizes only when enabled. 0 disables")
 
 	// Redis Configuration Options
 	flag.IntVar(&redisMaxRetries, redisMaxRetriesFlag, 3, "Maximum number of retries before giving up. Default is 3 retries.")

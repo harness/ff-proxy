@@ -404,6 +404,26 @@ func TestHashCache_Set(t *testing.T) {
 	}
 }
 
+func TestHashCache_SetSerializedAvoidsBackendRemarshal(t *testing.T) {
+	for _, latestOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("latestOnly=%t", latestOnly), func(t *testing.T) {
+			ctx := context.Background()
+			backend, _ := newHashCacheTestBackend(t)
+			backend.marshalFn = func(interface{}) ([]byte, error) {
+				return nil, errors.New("backend marshal should not be called")
+			}
+			hc := NewHashCache(backend, time.Minute, 0, WithLatestOnly(latestOnly))
+			key := string(domain.NewFeatureConfigsKey("serialized"))
+			flags := []domain.FeatureFlag{{Feature: "one"}}
+
+			require.NoError(t, hc.Set(ctx, key, flags))
+			var got []domain.FeatureFlag
+			require.NoError(t, hc.Get(ctx, key, &got))
+			require.Equal(t, flags, got)
+		})
+	}
+}
+
 func TestHashCache_Get(t *testing.T) {
 	fooSegment := domain.Segment{Identifier: "foo"}
 
@@ -566,7 +586,7 @@ func TestSnapshotPtrAndCloneSnapshot(t *testing.T) {
 
 type badUnmarshal struct{}
 
-func (*badUnmarshal) UnmarshalJSON([]byte) error { return errors.New("boom") }
+func (*badUnmarshal) UnmarshalJSON([]byte) error   { return errors.New("boom") }
 func (*badUnmarshal) MarshalJSON() ([]byte, error) { return []byte(`{}`), nil }
 
 func TestHashCache_getLatest_BadLocalType(t *testing.T) {

@@ -3,10 +3,13 @@ package cache
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/harness/ff-proxy/v2/domain"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -120,24 +123,107 @@ func TestHashCache_WithMaxLocalBytes_CapsGrowth(t *testing.T) {
 	require.LessOrEqual(t, hc.localItemCount(), 2)
 }
 
-func TestHashCache_MaxBytesIgnoredWithoutLatestOnly(t *testing.T) {
+func TestHashCache_MaxBytesWorksWithoutLatestOnly(t *testing.T) {
 	ctx := context.Background()
 	backend, _ := newHashCacheTestBackend(t)
 	hc := NewHashCache(backend, time.Minute, time.Minute, WithMaxLocalBytes(1))
 	_, isLRU := hc.localCache.(*lruLocalCache)
-	require.False(t, isLRU, "maxBytes alone without latest-only must not enable LRU")
-
-	hc2 := NewHashCache(backend, time.Minute, time.Minute, WithMaxLocalEntries(2), WithMaxLocalBytes(1))
-	lru, ok := hc2.localCache.(*lruLocalCache)
-	require.True(t, ok)
-	require.Equal(t, int64(0), lru.maxBytes, "byte cap must be zeroed without latest-only")
+	require.True(t, isLRU, "maxBytes alone must enable the LRU in multi-hash mode")
 
 	key := string(domain.NewFeatureConfigsKey("env1"))
 	flags := []domain.FeatureFlag{{Feature: "f1"}}
-	require.NoError(t, hc2.Set(ctx, key, flags))
+	require.NoError(t, hc.Set(ctx, key, flags))
 	var got []domain.FeatureFlag
-	require.NoError(t, hc2.Get(ctx, key, &got))
-	require.Equal(t, 1, hc2.localItemCount())
+	require.NoError(t, hc.Get(ctx, key, &got))
+	require.Equal(t, flags, got)
+	require.Equal(t, 0, hc.localItemCount(), "oversized entries must not be retained")
+}
+
+func TestHashCache_MultiHashMaxBytesEvictsAndRefills(t *testing.T) {
+	ctx := context.Background()
+	backend, _ := newHashCacheTestBackend(t)
+	writer := NewHashCache(backend, time.Minute, 0)
+	reader := NewHashCache(backend, time.Minute, 0,
+		WithMaxLocalBytes(400),
+		WithMetrics(NewHashCacheMetrics(prometheus.NewRegistry())),
+	)
+
+	for i := 0; i < 5; i++ {
+		key := string(domain.NewFeatureConfigsKey(fmt.Sprintf("env%d", i)))
+		flags := []domain.FeatureFlag{{Feature: fmt.Sprintf("flag-payload-%d", i)}}
+		require.NoError(t, writer.Set(ctx, key, flags))
+		var got []domain.FeatureFlag
+		require.NoError(t, reader.Get(ctx, key, &got))
+		require.Equal(t, flags, got)
+	}
+
+	lru := reader.localCache.(*lruLocalCache)
+	require.LessOrEqual(t, lru.Bytes(), int64(400))
+	require.LessOrEqual(t, reader.localItemCount(), 2)
+	require.Equal(t, reader.localItemCount(), len(reader.metrics.keyBytes))
+	entryOverhead := int64(64+32) * int64(len(reader.metrics.keyBytes))
+	require.Equal(t, float64(lru.Bytes()-entryOverhead), testutil.ToFloat64(reader.metrics.localBytes))
+
+	// A refill after eviction must unwrap the sized entry and evict older versions safely.
+	var got []domain.FeatureFlag
+	require.NoError(t, reader.Get(ctx, string(domain.NewFeatureConfigsKey("env4")), &got))
+	require.Equal(t, []domain.FeatureFlag{{Feature: "flag-payload-4"}}, got)
+}
+
+func TestHashCache_LatestOnlyMaxBytesUsesGetFillSize(t *testing.T) {
+	ctx := context.Background()
+	backend, _ := newHashCacheTestBackend(t)
+	writer := NewHashCache(backend, time.Minute, 0)
+	reader := NewHashCache(backend, time.Minute, 0,
+		WithLatestOnly(true),
+		WithMaxLocalBytes(1024),
+		WithMetrics(NewHashCacheMetrics(prometheus.NewRegistry())),
+	)
+	key := string(domain.NewFeatureConfigsKey("env-large"))
+	flags := []string{"a payload large enough to need real byte accounting"}
+	require.NoError(t, writer.Set(ctx, key, flags))
+
+	var got []string
+	require.NoError(t, reader.Get(ctx, key, &got))
+	require.Equal(t, flags, got)
+	lru := reader.localCache.(*lruLocalCache)
+	require.NotZero(t, lru.Bytes(), "get-fill must retain real serialized bytes")
+	require.NotEqual(t, int64(256), lru.Bytes(), "get-fill must not use the default 256-byte estimate")
+	entryOverhead := int64(64+32) * int64(len(reader.metrics.keyBytes))
+	require.Equal(t, float64(lru.Bytes()-entryOverhead), testutil.ToFloat64(reader.metrics.localBytes))
+}
+
+func TestHashCache_MultiHashChurnBoundedMemory(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping 17 MiB collection churn test in short mode")
+	}
+
+	ctx := context.Background()
+	backend, _ := newHashCacheTestBackend(t)
+	writer := NewHashCache(backend, time.Minute, 0)
+	reader := NewHashCache(backend, time.Minute, 0,
+		WithMaxLocalBytes(64<<20),
+		WithMetrics(NewHashCacheMetrics(prometheus.NewRegistry())),
+	)
+	key := string(domain.NewFeatureConfigsKey("churn"))
+
+	// Reproduce the incident shape: a 17 MiB collection with 180 distinct versions.
+	for version := 0; version < 180; version++ {
+		payload := make([]string, 17000)
+		for i := range payload {
+			payload[i] = strings.Repeat("x", 1024)
+		}
+		payload[0] = fmt.Sprintf("version-%d", version)
+		require.NoError(t, writer.Set(ctx, key, payload))
+		var got []string
+		require.NoError(t, reader.Get(ctx, key, &got))
+		require.Equal(t, fmt.Sprintf("version-%d", version), got[0])
+	}
+
+	lru := reader.localCache.(*lruLocalCache)
+	require.LessOrEqual(t, lru.Bytes(), int64(64<<20))
+	require.LessOrEqual(t, reader.localItemCount(), 3)
+	require.Equal(t, reader.localItemCount(), len(reader.metrics.keyBytes))
 }
 
 func TestHashCache_LRU_DeleteClearsLocal(t *testing.T) {

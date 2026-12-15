@@ -54,8 +54,8 @@ func WithMaxLocalEntries(n int) HashCacheOption {
 	}
 }
 
-// WithMaxLocalBytes caps approx local payload bytes via LRU. Applied only with
-// latest-only (Set path records marshal size). 0 = disabled.
+// WithMaxLocalBytes caps approx local payload bytes via LRU. Set paths use the
+// existing marshal size; get-fill paths compute it only when this cap is enabled. 0 = disabled.
 func WithMaxLocalBytes(n int64) HashCacheOption {
 	return func(hc *HashCache) {
 		if n > 0 {
@@ -90,13 +90,8 @@ func NewHashCache(c Cache, defaultExpiration, cleanupInterval time.Duration, opt
 	for _, option := range options {
 		option(hc)
 	}
-	// maxBytes needs real sizes from Set marshal; ignore without latest-only.
-	maxBytes := hc.maxBytes
-	if maxBytes > 0 && !hc.latestOnly {
-		maxBytes = 0
-	}
-	if hc.maxEntries > 0 || maxBytes > 0 {
-		hc.localCache = newLRULocalCache(hc.maxEntries, maxBytes, defaultExpiration, cleanupInterval, hc.recordLocalDelete)
+	if hc.maxEntries > 0 || hc.maxBytes > 0 {
+		hc.localCache = newLRULocalCache(hc.maxEntries, hc.maxBytes, defaultExpiration, cleanupInterval, hc.recordLocalDelete)
 	} else {
 		local := gocache.New(defaultExpiration, cleanupInterval)
 		// TTL expiry / Delete must drop gauge tracking; otherwise default multi-hash
@@ -130,9 +125,14 @@ func setLocalRetained(c internalCache, key string, v interface{}, d time.Duratio
 	return true
 }
 
-// recordLocalFill tracks a get_fill retain without re-encoding the collection.
-func (hc *HashCache) recordLocalFill(localKey, collectionKey string) {
-	hc.metrics.trackLocalEntry(localKey)
+// recordLocalFill tracks a get_fill retain without re-encoding for entry metrics.
+// Byte metrics use sizes computed only when maxBytes is enabled.
+func (hc *HashCache) recordLocalFill(localKey, collectionKey string, size int64) {
+	if size > 0 {
+		hc.metrics.trackLocalBytes(localKey, size)
+	} else {
+		hc.metrics.trackLocalEntry(localKey)
+	}
 	if hc.logger == nil {
 		return
 	}
@@ -141,7 +141,7 @@ func (hc *HashCache) recordLocalFill(localKey, collectionKey string) {
 		"local_key", localKey,
 		"kind", collectionKind(collectionKey),
 		"op", "get_fill",
-		"size_bytes", "unknown",
+		"size_bytes", size,
 		"latest_only", hc.latestOnly,
 	)
 }
@@ -162,15 +162,8 @@ func isCollectionKey(key string) bool {
 
 // Set adds hash key entry for the given key
 func (hc HashCache) Set(ctx context.Context, key string, value interface{}) error {
-	// First set the key, value that we've been given
-	if err := hc.Cache.Set(ctx, key, value); err != nil {
-		return fmt.Errorf("HashCache.Set failed to set key=%s in cache: %s", key, err)
-	}
-
-	// If the key isn't a segments or feature-configs key then we're done.
-	// If it is then we'll want to carry on and set a latest hash for these keys
 	if !isCollectionKey(key) {
-		return nil
+		return hc.Cache.Set(ctx, key, value)
 	}
 
 	latestKey := hashKey(key)
@@ -178,11 +171,18 @@ func (hc HashCache) Set(ctx context.Context, key string, value interface{}) erro
 	if err != nil {
 		return fmt.Errorf("unable to marshall config %s %v", latestKey, err)
 	}
+	if err := hc.setSerialized(ctx, key, value, v); err != nil {
+		return err
+	}
 	size := int64(len(v))
 	latestHash := sha256.Sum256(v)
 	latestHashString := fmt.Sprintf("%x", latestHash)
 
-	if err := hc.Cache.Set(ctx, latestKey, latestHashString); err != nil {
+	latestHashBytes, err := jsoniter.Marshal(latestHashString)
+	if err != nil {
+		return fmt.Errorf("unable to marshal latest hash: %s", err)
+	}
+	if err := hc.setSerialized(ctx, latestKey, latestHashString, latestHashBytes); err != nil {
 		return err
 	}
 
@@ -204,7 +204,7 @@ func (hc HashCache) Set(ctx context.Context, key string, value interface{}) erro
 	// latest-only: write-through an owned local snapshot so Refresher Set does not
 	// leave a stale-hash entry, and callers cannot share the writer's backing array.
 	if hc.latestOnly {
-		owned, err := snapshotPtr(value)
+		owned, err := snapshotPtr(value, v)
 		if err != nil {
 			hc.localCache.Delete(key)
 			hc.recordLocalDelete(key)
@@ -272,6 +272,9 @@ func (hc HashCache) get(ctx context.Context, key string, value interface{}) (int
 	err := hc.Cache.Get(ctx, latestKey, &hash)
 	if err == nil {
 		if data, ok := hc.localCache.Get(hash); ok {
+			if entry, isEntry := data.(hashCacheEntry); isEntry {
+				return entry.value, nil
+			}
 			return data, nil
 		}
 	}
@@ -283,11 +286,17 @@ func (hc HashCache) get(ctx context.Context, key string, value interface{}) (int
 	}
 	// set the value in local
 	if hash != "" {
-		if setLocalRetained(hc.localCache, hash, value, 0) {
-			// Do not re-marshal the collection for metrics — that doubles encode cost on
-			// the SSE/read hot path. Entry count still tracks multi-hash churn; exact
-			// bytes come from Set's existing marshal (see observeSnapshot / latest-only).
-			hc.recordLocalFill(hash, key)
+		if hc.maxBytes > 0 {
+			encoded, marshalErr := jsoniter.Marshal(value)
+			if marshalErr != nil {
+				return value, nil
+			}
+			size := int64(len(encoded))
+			if setLocalRetained(hc.localCache, hash, hashCacheEntry{hash: hash, value: value, size: size}, 0) {
+				hc.recordLocalFill(hash, key, size)
+			}
+		} else if setLocalRetained(hc.localCache, hash, value, 0) {
+			hc.recordLocalFill(hash, key, 0)
 		}
 	}
 	return value, err
@@ -324,8 +333,16 @@ func (hc HashCache) getLatest(ctx context.Context, key string, value interface{}
 		return nil, err
 	}
 	if hash != "" {
-		if setLocalRetained(hc.localCache, key, hashCacheEntry{hash: hash, value: data}, 0) {
-			hc.recordLocalFill(key, key)
+		size := int64(0)
+		if hc.maxBytes > 0 {
+			encoded, marshalErr := jsoniter.Marshal(data)
+			if marshalErr != nil {
+				return nil, marshalErr
+			}
+			size = int64(len(encoded))
+		}
+		if setLocalRetained(hc.localCache, key, hashCacheEntry{hash: hash, value: data, size: size}, 0) {
+			hc.recordLocalFill(key, key, size)
 		}
 		return cloneSnapshot(data)
 	}
@@ -352,22 +369,44 @@ func (hc HashCache) Delete(ctx context.Context, key string) error {
 	return hc.Cache.Delete(ctx, key)
 }
 
-// snapshotPtr JSON-round-trips value into a fresh *T for local retention.
+func (hc HashCache) setSerialized(ctx context.Context, key string, value interface{}, serialized []byte) error {
+	if cacheWithSerializedWrites, ok := hc.Cache.(interface {
+		SetSerialized(ctx context.Context, key string, value []byte) error
+	}); ok {
+		if err := cacheWithSerializedWrites.SetSerialized(ctx, key, serialized); err != nil {
+			return fmt.Errorf("HashCache.Set failed to set key=%s in cache: %s", key, err)
+		}
+		return nil
+	}
+	if err := hc.Cache.Set(ctx, key, value); err != nil {
+		return fmt.Errorf("HashCache.Set failed to set key=%s in cache: %s", key, err)
+	}
+	return nil
+}
+
+// snapshotPtr unmarshals an already encoded value into a fresh *T for local retention.
 // If value is already *T, result is still *T (not **T).
-func snapshotPtr(value interface{}) (interface{}, error) {
+func snapshotPtr(value interface{}, serialized ...[]byte) (interface{}, error) {
 	if value == nil {
 		return nil, fmt.Errorf("nil snapshot value")
 	}
-	b, err := jsoniter.Marshal(value)
-	if err != nil {
-		return nil, err
+	var encoded []byte
+	if len(serialized) > 0 {
+		encoded = serialized[0]
+	}
+	if encoded == nil {
+		var err error
+		encoded, err = jsoniter.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
 	}
 	t := reflect.TypeOf(value)
 	if t.Kind() == reflect.Ptr {
 		t = t.Elem()
 	}
 	ptr := reflect.New(t).Interface()
-	if err := jsoniter.Unmarshal(b, ptr); err != nil {
+	if err := jsoniter.Unmarshal(encoded, ptr); err != nil {
 		return nil, err
 	}
 	return ptr, nil

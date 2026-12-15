@@ -64,6 +64,7 @@ type Refresher struct {
 	onRetrySuccess    domain.MessageHandler
 	fetchTimeout      time.Duration
 	sseMetrics        *SSEPayloadMetrics
+	coalescer         *refreshCoalescer
 }
 
 // WithRetrySuccessHandler sets the handler that a message is passed to once a queued retry for it has updated the cache.
@@ -85,7 +86,7 @@ func WithSSEPayloadMetrics(m *SSEPayloadMetrics) func(*Refresher) {
 // NewRefresher creates a Refresher
 func NewRefresher(l log.Logger, config config, client domain.ClientService, inventory domain.InventoryRepo, authRepo domain.AuthRepo, flagRepo domain.FlagRepo, segmentRepo domain.SegmentRepo, retryQueue *RetryQueue, options ...func(*Refresher)) Refresher {
 	l = l.With("component", "Refresher")
-	r := Refresher{log: l, config: config, clientService: client, inventory: inventory, authRepo: authRepo, flagRepo: flagRepo, segmentRepo: segmentRepo, retryQueue: retryQueue, fetchTimeout: defaultFetchTimeout}
+	r := Refresher{log: l, config: config, clientService: client, inventory: inventory, authRepo: authRepo, flagRepo: flagRepo, segmentRepo: segmentRepo, retryQueue: retryQueue, fetchTimeout: defaultFetchTimeout, coalescer: newRefreshCoalescer()}
 	for _, opt := range options {
 		opt(&r)
 	}
@@ -117,7 +118,7 @@ func (s Refresher) handleFeatureMessage(ctx context.Context, msg domain.SSEMessa
 			return err
 		}
 	case domain.EventPatch, domain.EventCreate:
-		if err := s.handleFetchFeatureEvent(ctx, msg); err != nil {
+		if err := s.coalesceFetch(ctx, msg, s.handleFetchFeatureEvent); err != nil {
 			if s.retryQueue != nil && isRetryableError(err) {
 				s.log.Warn("feature fetch failed with retryable error, enqueuing for retry", "environment", msg.Environment, "identifier", msg.Identifier, "err", err)
 				s.retryQueue.Enqueue(domain.MsgDomainFeature, msg.Environment, msg.Identifier, func(ctx context.Context) error {
@@ -145,7 +146,7 @@ func (s Refresher) handleSegmentMessage(ctx context.Context, msg domain.SSEMessa
 			return err
 		}
 	case domain.EventPatch, domain.EventCreate:
-		if err := s.handleFetchSegmentEvent(ctx, msg); err != nil {
+		if err := s.coalesceFetch(ctx, msg, s.handleFetchSegmentEvent); err != nil {
 			if s.retryQueue != nil && isRetryableError(err) {
 				s.log.Warn("segment fetch failed with retryable error, enqueuing for retry", "environment", msg.Environment, "identifier", msg.Identifier, "err", err)
 				s.retryQueue.Enqueue(domain.MsgDomainSegment, msg.Environment, msg.Identifier, func(ctx context.Context) error {
@@ -163,6 +164,13 @@ func (s Refresher) handleSegmentMessage(ctx context.Context, msg domain.SSEMessa
 		return fmt.Errorf("%w %q for SegmentMessage", ErrUnexpectedEventType, msg.Event)
 	}
 	return nil
+}
+
+func (s Refresher) coalesceFetch(ctx context.Context, msg domain.SSEMessage, fn func(context.Context, domain.SSEMessage) error) error {
+	if s.coalescer == nil {
+		return fn(ctx, msg)
+	}
+	return s.coalescer.do(ctx, msg, fn)
 }
 
 func (s Refresher) retrySucceeded(ctx context.Context, msg domain.SSEMessage) error {
