@@ -5,8 +5,11 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/harness/ff-proxy/v2/cache"
 	"github.com/harness/ff-proxy/v2/domain"
+	"github.com/harness/ff-proxy/v2/hash"
 	"github.com/harness/ff-proxy/v2/log"
+	"github.com/harness/ff-proxy/v2/repository"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -466,6 +469,75 @@ func Test_makeSegmentMap(t *testing.T) {
 
 			assert.Equal(t, len(tc.expected.segmentMap), len(actual))
 			assert.Equal(t, tc.expected.segmentMap, actual)
+		})
+	}
+}
+
+func TestServiceStreamValidatesTokenEnvironment(t *testing.T) {
+	const (
+		apiKey        = "apikey1"
+		environmentID = "env-a"
+	)
+
+	hasher := hash.NewSha256()
+	authRepo := repository.NewAuthRepo(cache.NewMemCache())
+	if err := authRepo.Add(context.Background(), domain.AuthConfig{
+		APIKey:        domain.NewAuthAPIKey(hasher.Hash(apiKey)),
+		EnvironmentID: environmentID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	connectedEnvironment := ""
+	service := NewService(Config{
+		Logger:            log.NewNoOpContextualLogger(),
+		AuthRepo:          authRepo,
+		Hasher:            hasher,
+		HealthySaasStream: func() bool { return true },
+		SDKStreamConnected: func(envID string) {
+			connectedEnvironment = envID
+		},
+	})
+
+	testCases := []struct {
+		name            string
+		claims          *domain.Claims
+		expectedChannel string
+		expectedError   error
+	}{
+		{
+			name:            "matching claims",
+			claims:          &domain.Claims{Environment: environmentID},
+			expectedChannel: environmentID,
+		},
+		{
+			name:          "mismatched claims",
+			claims:        &domain.Claims{Environment: "env-b"},
+			expectedError: ErrUnauthorised,
+		},
+		{
+			name:            "auth bypass has no claims",
+			expectedChannel: environmentID,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			connectedEnvironment = ""
+			response, err := service.Stream(context.Background(), domain.StreamRequest{
+				APIKey: apiKey,
+				Claims: tc.claims,
+			})
+
+			if tc.expectedError != nil {
+				if !errors.Is(err, tc.expectedError) {
+					t.Fatalf("expected %v, got %v", tc.expectedError, err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			assert.Equal(t, tc.expectedChannel, response.GripChannel)
+			assert.Equal(t, tc.expectedChannel, connectedEnvironment)
 		})
 	}
 }

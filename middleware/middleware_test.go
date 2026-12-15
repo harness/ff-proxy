@@ -330,3 +330,19 @@ func TestNewEchoAuthMiddleware(t *testing.T) {
 		})
 	}
 }
+
+func TestClaimsFromContext(t *testing.T) {
+	e := echo.New()
+	c := e.NewContext(httptest.NewRequest(http.MethodGet, "/stream", nil), httptest.NewRecorder())
+	if _, ok := ClaimsFromContext(c); ok {
+		t.Fatal("expected no claims before authentication")
+	}
+
+	expected := &domain.Claims{Environment: "env-a"}
+	c.Set(tokenClaims.String(), expected)
+	actual, ok := ClaimsFromContext(c)
+	if !ok {
+		t.Fatal("expected claims after authentication")
+	}
+	assert.Equal(t, expected, actual)
+}
