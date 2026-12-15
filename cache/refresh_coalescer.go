@@ -82,11 +82,23 @@ func (c *refreshCoalescer) do(ctx context.Context, msg domain.SSEMessage, fn fun
 }
 
 func (c *refreshCoalescer) run(parent context.Context, state *refreshCoalescerState, fn func(context.Context, domain.SSEMessage) error) {
-	defer c.finish(state)
+	defer func() {
+		recovered := recover()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if !state.running {
+			return
+		}
+		if recovered != nil {
+			state.err = fmt.Errorf("refresh panic: %v", recovered)
+		}
+		c.finishLocked(state)
+	}()
 
 	for {
 		c.mu.Lock()
 		if !state.hasPending {
+			c.finishLocked(state)
 			c.mu.Unlock()
 			return
 		}
@@ -113,9 +125,8 @@ func callRefresh(ctx context.Context, msg domain.SSEMessage, fn func(context.Con
 	return fn(ctx, msg)
 }
 
-func (c *refreshCoalescer) finish(state *refreshCoalescerState) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+// finishLocked completes the current run. c.mu must be held.
+func (c *refreshCoalescer) finishLocked(state *refreshCoalescerState) {
 	state.running = false
 	state.completed = true
 	close(state.done)

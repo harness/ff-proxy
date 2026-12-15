@@ -187,6 +187,36 @@ func TestRefreshCoalescerDetachesFetchContext(t *testing.T) {
 	wg.Wait()
 }
 
+func TestRefreshCoalescerAcceptsUpdateAsWorkerFinishes(t *testing.T) {
+	for i := 0; i < 100; i++ {
+		coalescer := newRefreshCoalescer()
+		firstReturned := make(chan struct{})
+		firstDone := make(chan error, 1)
+		calls := make(chan int, 2)
+
+		refresh := func(_ context.Context, msg domain.SSEMessage) error {
+			calls <- msg.Version
+			if msg.Version == 1 {
+				close(firstReturned)
+			}
+			return nil
+		}
+
+		go func() {
+			firstDone <- coalescer.do(context.Background(), refreshMessage(1), refresh)
+		}()
+		<-firstReturned
+
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		err := coalescer.do(ctx, refreshMessage(2), refresh)
+		cancel()
+		require.NoError(t, err)
+		require.NoError(t, <-firstDone)
+		close(calls)
+		require.Equal(t, []int{1, 2}, drainRefreshCalls(calls))
+	}
+}
+
 func TestRefreshCoalescerRecoversPanicAndAllowsRetry(t *testing.T) {
 	coalescer := newRefreshCoalescer()
 	calls := 0
