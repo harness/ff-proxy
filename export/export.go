@@ -36,7 +36,7 @@ const (
 // OfflineConfig is a struct containing all the offline config to be exported for an environment
 type OfflineConfig struct {
 	EnvironmentID string
-	APIKeys       []string
+	APIKeys       []domain.AuthKey
 	Targets       []domain.Target
 	Features      []domain.FeatureFlag
 	Segments      []domain.Segment
@@ -50,12 +50,13 @@ type Service struct {
 	segmentRepo repository.SegmentRepo
 	authRepo    repository.AuthRepo
 	authConfig  map[domain.AuthAPIKey]string
+	keyTypes    map[domain.AuthAPIKey]domain.APIKeyType
 	configDir   string
 }
 
 // NewService creates and returns an ExportService
 func NewService(logger log.StructuredLogger, featureRepo repository.FeatureFlagRepo, targetRepo repository.TargetRepo,
-	segmentRepo repository.SegmentRepo, authRepo repository.AuthRepo, authConfig map[domain.AuthAPIKey]string, configDir string) Service {
+	segmentRepo repository.SegmentRepo, authRepo repository.AuthRepo, authConfig map[domain.AuthAPIKey]string, keyTypes map[domain.AuthAPIKey]domain.APIKeyType, configDir string) Service {
 	l := logger.With("component", "ExportService")
 
 	// The AuthRepo will give us back a map of hashed API keys to environments but the apikeys will be prefixed
@@ -72,6 +73,11 @@ func NewService(logger log.StructuredLogger, featureRepo repository.FeatureFlagR
 		authc[key] = env
 	}
 
+	normalizedKeyTypes := map[domain.AuthAPIKey]domain.APIKeyType{}
+	for key, keyType := range keyTypes {
+		normalizedKeyTypes[domain.AuthAPIKey(strings.TrimPrefix(string(key), "auth-key-"))] = keyType
+	}
+
 	return Service{
 		logger:      l,
 		featureRepo: featureRepo,
@@ -79,6 +85,7 @@ func NewService(logger log.StructuredLogger, featureRepo repository.FeatureFlagR
 		segmentRepo: segmentRepo,
 		authRepo:    authRepo,
 		authConfig:  authc,
+		keyTypes:    normalizedKeyTypes,
 		configDir:   configDir,
 	}
 }
@@ -96,7 +103,7 @@ func (s Service) Persist(ctx context.Context) error {
 
 			config := OfflineConfig{
 				EnvironmentID: env,
-				APIKeys:       []string{string(hashedKey)},
+				APIKeys:       []domain.AuthKey{{Key: hashedKey, Type: s.keyTypes[hashedKey]}},
 				Targets:       targets,
 				Features:      features,
 				Segments:      segments,
@@ -106,7 +113,7 @@ func (s Service) Persist(ctx context.Context) error {
 			continue
 		}
 		c := configMap[env]
-		c.APIKeys = append(c.APIKeys, string(hashedKey))
+		c.APIKeys = append(c.APIKeys, domain.AuthKey{Key: hashedKey, Type: s.keyTypes[hashedKey]})
 		configMap[env] = c
 	}
 

@@ -2,6 +2,7 @@ package token
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 
 type authRepo interface {
 	Get(context context.Context, key domain.AuthAPIKey) (string, error)
+	GetKeyType(context context.Context, key domain.AuthAPIKey) (domain.APIKeyType, error)
 }
 
 type hasher interface {
@@ -43,10 +45,16 @@ func (a TokenSource) GenerateToken(key string) (domain.Token, error) {
 		return domain.Token{}, fmt.Errorf("%w: key not found", err)
 	}
 
+	keyType, err := a.repo.GetKeyType(context.Background(), k)
+	if err != nil && !errors.Is(err, domain.ErrCacheNotFound) {
+		return domain.Token{}, fmt.Errorf("failed to get key type: %w", err)
+	}
+
 	t := time.Now().Unix()
 	c := domain.Claims{
 		Environment:       env,
 		ClusterIdentifier: "1",
+		KeyType:           keyType,
 		StandardClaims: jwt.StandardClaims{
 			IssuedAt:  t,
 			NotBefore: t,

@@ -382,6 +382,7 @@ func main() {
 		targetConfig  map[domain.TargetKey]interface{}
 		segmentConfig map[domain.SegmentKey]interface{}
 		authConfig    map[domain.AuthAPIKey]string
+		authKeyTypes  map[domain.AuthAPIKey]domain.APIKeyType
 		approvedEnvs  = map[string]struct{}{}
 	)
 
@@ -403,6 +404,7 @@ func main() {
 		targetConfig = config.Targets()
 		segmentConfig = config.Segments()
 		authConfig = config.AuthConfig()
+		authKeyTypes = config.AuthKeyTypes()
 
 		logger.Info("retrieved offline config")
 	} else {
@@ -466,6 +468,7 @@ func main() {
 		}
 
 		authConfig = remoteConfig.AuthConfig()
+		authKeyTypes = remoteConfig.AuthKeyTypes()
 		targetConfig = remoteConfig.TargetConfig()
 		envInfo := remoteConfig.EnvInfo()
 
@@ -508,7 +511,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	authRepo, err := repository.NewAuthRepo(sdkCache, authConfig, approvedEnvs)
+	authRepo, err := repository.NewAuthRepo(sdkCache, authConfig, authKeyTypes, approvedEnvs)
 	if err != nil {
 		logger.Error("failed to create auth config repo", "err", err)
 		os.Exit(1)
@@ -516,7 +519,7 @@ func main() {
 
 	if generateOfflineConfig {
 		if sdksInitialised() {
-			exportService := export.NewService(logger, fcr, tr, sr, authRepo, authConfig, configDir)
+			exportService := export.NewService(logger, fcr, tr, sr, authRepo, authConfig, authKeyTypes, configDir)
 			err = exportService.Persist(ctx)
 			if err != nil {
 				logger.Error("offline config export failed err: %s", err)
