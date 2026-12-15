@@ -11,19 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type refreshDoneContext struct {
-	context.Context
-	once     sync.Once
-	signaled chan struct{}
-}
-
-func (c *refreshDoneContext) Done() <-chan struct{} {
-	c.once.Do(func() {
-		close(c.signaled)
-	})
-	return c.Context.Done()
-}
-
 func refreshMessage(version int) domain.SSEMessage {
 	return domain.SSEMessage{
 		Domain:      domain.MsgDomainFeature,
@@ -74,7 +61,7 @@ func TestRefreshCoalescerAppliesOnlyFirstAndLatestVersions(t *testing.T) {
 		require.Eventually(t, func() bool {
 			coalescer.mu.Lock()
 			defer coalescer.mu.Unlock()
-			return coalescer.latest[refreshKey(refreshMessage(0))].Version >= version
+			return coalescer.states[refreshKey(refreshMessage(0))].newest.Version >= version
 		}, time.Second, time.Millisecond)
 	}
 	close(release)
@@ -86,7 +73,11 @@ func TestRefreshCoalescerAppliesOnlyFirstAndLatestVersions(t *testing.T) {
 
 func TestRefreshCoalescerSkipsOlderVersions(t *testing.T) {
 	coalescer := newRefreshCoalescer()
-	coalescer.latest[refreshKey(refreshMessage(3))] = refreshMessage(3)
+	coalescer.states[refreshKey(refreshMessage(3))] = &refreshCoalescerState{
+		newest:      refreshMessage(3),
+		initialized: true,
+		completed:   true,
+	}
 
 	called := false
 	err := coalescer.do(context.Background(), refreshMessage(2), func(_ context.Context, msg domain.SSEMessage) error {
@@ -131,7 +122,66 @@ func TestRefreshCoalescerReturnsLatestErrorToAllCallers(t *testing.T) {
 	require.Eventually(t, func() bool {
 		coalescer.mu.Lock()
 		defer coalescer.mu.Unlock()
-		return coalescer.latest[refreshKey(refreshMessage(0))].Version >= 2
+		return coalescer.states[refreshKey(refreshMessage(0))].newest.Version >= 2
+	}, time.Second, time.Millisecond)
+	close(release)
+	wg.Wait()
+}
+
+func TestRefreshCoalescerRetriesNewestVersionAfterError(t *testing.T) {
+	coalescer := newRefreshCoalescer()
+	expected := errors.New("refresh failed")
+	calls := make(chan int, 2)
+
+	err := coalescer.do(context.Background(), refreshMessage(3), func(_ context.Context, msg domain.SSEMessage) error {
+		calls <- msg.Version
+		return expected
+	})
+	require.ErrorIs(t, err, expected)
+
+	err = coalescer.do(context.Background(), refreshMessage(2), func(_ context.Context, msg domain.SSEMessage) error {
+		calls <- msg.Version
+		return nil
+	})
+	require.NoError(t, err)
+	close(calls)
+	require.Equal(t, []int{3, 3}, drainRefreshCalls(calls))
+}
+
+func TestRefreshCoalescerDetachesFetchContext(t *testing.T) {
+	coalescer := newRefreshCoalescer()
+	parent, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	refresh := func(ctx context.Context, msg domain.SSEMessage) error {
+		if msg.Version == 1 {
+			close(started)
+			<-release
+			return nil
+		}
+		return ctx.Err()
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		require.NoError(t, coalescer.do(parent, refreshMessage(1), refresh))
+	}()
+	<-started
+	cancel()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		require.NoError(t, coalescer.do(context.Background(), refreshMessage(2), refresh))
+	}()
+
+	require.Eventually(t, func() bool {
+		coalescer.mu.Lock()
+		defer coalescer.mu.Unlock()
+		return coalescer.states[refreshKey(refreshMessage(0))].newest.Version == 2
 	}, time.Second, time.Millisecond)
 	close(release)
 	wg.Wait()
