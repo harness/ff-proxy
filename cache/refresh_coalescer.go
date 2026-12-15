@@ -82,7 +82,11 @@ func (c *refreshCoalescer) do(ctx context.Context, msg domain.SSEMessage, fn fun
 }
 
 func (c *refreshCoalescer) run(parent context.Context, state *refreshCoalescerState, fn func(context.Context, domain.SSEMessage) error) {
+	finished := false
 	defer func() {
+		if finished {
+			return
+		}
 		recovered := recover()
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -99,6 +103,7 @@ func (c *refreshCoalescer) run(parent context.Context, state *refreshCoalescerSt
 		c.mu.Lock()
 		if !state.hasPending {
 			c.finishLocked(state)
+			finished = true
 			c.mu.Unlock()
 			return
 		}
