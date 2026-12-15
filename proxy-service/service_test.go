@@ -2,6 +2,7 @@ package proxyservice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"math/rand"
@@ -427,6 +428,77 @@ func BenchmarkEvaluationsByFeature(b *testing.B) {
 				if err != nil {
 					b.Error(err)
 				}
+			}
+		})
+	}
+}
+
+type streamClientStub map[string]bool
+
+func (s streamClientStub) StreamConnected(environmentID string) bool {
+	return s[environmentID]
+}
+
+func TestServiceStreamValidatesTokenEnvironment(t *testing.T) {
+	const (
+		apiKey        = "apikey1"
+		environmentID = "env-a"
+	)
+
+	hasher := hash.NewSha256()
+	authRepo, err := repository.NewAuthRepo(cache.NewMemCache(), map[domain.AuthAPIKey]string{
+		domain.NewAuthAPIKey(hasher.Hash(apiKey)): environmentID,
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	service := NewService(Config{
+		Logger:           log.NewNoOpContextualLogger(),
+		AuthRepo:         authRepo,
+		Hasher:           hasher,
+		StreamingEnabled: true,
+		SDKClients:       streamClientStub{environmentID: true},
+	})
+
+	testCases := []struct {
+		name            string
+		claims          *domain.Claims
+		expectedChannel string
+		expectedError   error
+	}{
+		{
+			name:            "matching claims",
+			claims:          &domain.Claims{Environment: environmentID},
+			expectedChannel: environmentID,
+		},
+		{
+			name:          "mismatched claims",
+			claims:        &domain.Claims{Environment: "env-b"},
+			expectedError: ErrUnauthorised,
+		},
+		{
+			name:            "auth bypass has no claims",
+			expectedChannel: environmentID,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			response, err := service.Stream(context.Background(), domain.StreamRequest{
+				APIKey: apiKey,
+				Claims: tc.claims,
+			})
+
+			if tc.expectedError != nil {
+				if !errors.Is(err, tc.expectedError) {
+					t.Fatalf("expected %v, got %v", tc.expectedError, err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if response.GripChannel != tc.expectedChannel {
+				t.Fatalf("expected channel %q, got %q", tc.expectedChannel, response.GripChannel)
 			}
 		})
 	}
