@@ -40,7 +40,8 @@ var (
 	pageAPIKeysSuccess = func(input services.PageAPIKeysInput) (services.PageAPIKeysResult, error) {
 		return services.PageAPIKeysResult{
 			APIKeys: []admin.ApiKey{{
-				Key: strPtr(defaultAPIKey),
+				Key:  strPtr(defaultAPIKey),
+				Type: admin.ApiKeyTypeServer,
 			}},
 			Finished: true,
 		}, nil
@@ -62,6 +63,7 @@ var (
 		EnvironmentID:     defaultEnvironmentID,
 		ProjectIdentifier: project,
 		HashedAPIKeys:     []string{defaultAPIKey},
+		APIKeyTypes:       map[string]domain.APIKeyType{defaultAPIKey: domain.APIKeyTypeServer},
 		APIKey:            validKey,
 		Targets:           []domain.Target{{target1}},
 		Token:             validJWT,
@@ -219,14 +221,16 @@ func TestRemoteConfig_NewRemoteConfig(t *testing.T) {
 					if input.EnvironmentIdentifier == "env2" {
 						return services.PageAPIKeysResult{
 							APIKeys: []admin.ApiKey{{
-								Key: strPtr("key2"),
+								Key:  strPtr("key2"),
+								Type: admin.ApiKeyTypeClient,
 							}},
 							Finished: true,
 						}, nil
 					}
 					return services.PageAPIKeysResult{
 						APIKeys: []admin.ApiKey{{
-							Key: strPtr(defaultAPIKey),
+							Key:  strPtr(defaultAPIKey),
+							Type: admin.ApiKeyTypeServer,
 						}},
 						Finished: true,
 					}, nil
@@ -240,6 +244,7 @@ func TestRemoteConfig_NewRemoteConfig(t *testing.T) {
 					EnvironmentID:         "1111-1111-1111-1111-1111",
 					ProjectIdentifier:     "project2",
 					HashedAPIKeys:         []string{"key2"},
+					APIKeyTypes:           map[string]domain.APIKeyType{"key2": domain.APIKeyTypeClient},
 					APIKey:                validKeyEnv2,
 					Token:                 "header.eyJlbnZpcm9ubWVudCI6IjExMTEtMTExMS0xMTExLTExMTEtMTExMSIsImVudmlyb25tZW50SWRlbnRpZmllciI6ImVudjIiLCJwcm9qZWN0SWRlbnRpZmllciI6InByb2plY3QyIiwiY2x1c3RlcklkZW50aWZpZXIiOiIyIn0.signature",
 					Targets:               []domain.Target{{target1}},
@@ -276,6 +281,20 @@ func TestRemoteConfig_NewRemoteConfig(t *testing.T) {
 			assert.Equal(t, tc.expected.tokens, actual.Tokens())
 		})
 	}
+}
+
+func TestRemoteConfig_AuthKeyTypes(t *testing.T) {
+	rc := RemoteConfig{projEnvInfo: map[string]EnvironmentDetails{
+		defaultEnvironmentID: defaultEnvDetails,
+		"env2": {
+			APIKeyTypes: map[string]domain.APIKeyType{"key2": domain.APIKeyTypeClient},
+		},
+	}}
+
+	assert.Equal(t, map[domain.AuthAPIKey]domain.APIKeyType{
+		domain.NewAuthAPIKey(defaultAPIKey): domain.APIKeyTypeServer,
+		domain.NewAuthAPIKey("key2"):        domain.APIKeyTypeClient,
+	}, rc.AuthKeyTypes())
 }
 
 func TestRemoteConfig_getEnvironmentInfo(t *testing.T) {
@@ -753,6 +772,7 @@ func TestRemoteConfig_getConfigForKey(t *testing.T) {
 					EnvironmentID:         defaultEnvironmentID,
 					ProjectIdentifier:     project,
 					HashedAPIKeys:         []string{defaultAPIKey},
+					APIKeyTypes:           map[string]domain.APIKeyType{defaultAPIKey: domain.APIKeyTypeServer},
 					APIKey:                validKey,
 					Token:                 validJWT,
 					Targets:               []domain.Target(nil),

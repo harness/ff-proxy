@@ -15,7 +15,7 @@ type config struct {
 	FeatureFlags []domain.FeatureFlag `json:"featureConfig"`
 	Targets      []domain.Target      `json:"targets"`
 	Segments     []domain.Segment     `json:"segments"`
-	Auth         []domain.AuthAPIKey  `json:"auth"`
+	Auth         []domain.AuthKey     `json:"auth"`
 }
 
 // LocalConfig is a type that can traverse a tree of files and decode
@@ -82,7 +82,7 @@ func decodeConfigFiles(c map[string]config, fileSystem fs.FS) fs.WalkDirFunc {
 				FeatureFlags: []domain.FeatureFlag{},
 				Targets:      []domain.Target{},
 				Segments:     []domain.Segment{},
-				Auth:         []domain.AuthAPIKey{},
+				Auth:         []domain.AuthKey{},
 			}
 			return nil
 		}
@@ -194,7 +194,18 @@ func (f LocalConfig) AuthConfig() map[domain.AuthAPIKey]string {
 	results := map[domain.AuthAPIKey]string{}
 	for _, cfg := range f.config {
 		for _, key := range cfg.Auth {
-			results[domain.NewAuthAPIKey(string(key))] = cfg.Environment
+			results[domain.NewAuthAPIKey(string(key.Key))] = cfg.Environment
+		}
+	}
+	return results
+}
+
+// AuthKeyTypes returns the SDK type for each offline API key.
+func (f LocalConfig) AuthKeyTypes() map[domain.AuthAPIKey]domain.APIKeyType {
+	results := map[domain.AuthAPIKey]domain.APIKeyType{}
+	for _, cfg := range f.config {
+		for _, key := range cfg.Auth {
+			results[domain.NewAuthAPIKey(string(key.Key))] = key.Type
 		}
 	}
 	return results

@@ -16,7 +16,7 @@ type AuthRepo struct {
 }
 
 // NewAuthRepo creates an AuthRepo from a map of api key hashes to environmentIDs
-func NewAuthRepo(c cache.Cache, config map[domain.AuthAPIKey]string, approvedEnvironments map[string]struct{}) (AuthRepo, error) {
+func NewAuthRepo(c cache.Cache, config map[domain.AuthAPIKey]string, keyTypes map[domain.AuthAPIKey]domain.APIKeyType, approvedEnvironments map[string]struct{}) (AuthRepo, error) {
 	ar := AuthRepo{cache: c, approvedEnvironments: approvedEnvironments}
 	if config == nil || len(config) == 0 {
 		return ar, nil
@@ -26,7 +26,7 @@ func NewAuthRepo(c cache.Cache, config map[domain.AuthAPIKey]string, approvedEnv
 	// cleanup old unused keys for specified envs before we set the new ones
 	ar.clearCachedKeys(ctx, config)
 
-	if err := ar.Add(ctx, apiEnvMapToAuthConfig(config)...); err != nil {
+	if err := ar.Add(ctx, apiEnvMapToAuthConfig(config, keyTypes)...); err != nil {
 		cancel()
 		return AuthRepo{}, fmt.Errorf("failed to add config: %s", err)
 	}
@@ -60,6 +60,7 @@ func (a AuthRepo) clearCachedKeys(ctx context.Context, newConfig map[domain.Auth
 		_, ok := envsToAdd[env]
 		if ok {
 			a.cache.Delete(ctx, string(key))
+			a.cache.Delete(ctx, authTypeKey(key))
 		}
 	}
 }
@@ -71,6 +72,9 @@ func (a AuthRepo) Add(ctx context.Context, values ...domain.AuthConfig) error {
 		value := values[i]
 		if err := a.cache.Set(ctx, string(value.APIKey), &value.EnvironmentID); err != nil {
 			errs = append(errs, addErr{string(value.APIKey), string(value.APIKey), err})
+		}
+		if err := a.cache.Set(ctx, authTypeKey(value.APIKey), &value.KeyType); err != nil {
+			errs = append(errs, addErr{string(value.APIKey), authTypeKey(value.APIKey), err})
 		}
 	}
 
@@ -97,6 +101,19 @@ func (a AuthRepo) Get(ctx context.Context, key domain.AuthAPIKey) (string, error
 	}
 
 	return string(environment), nil
+}
+
+// GetKeyType gets the SDK type for the passed api key hash.
+func (a AuthRepo) GetKeyType(ctx context.Context, key domain.AuthAPIKey) (domain.APIKeyType, error) {
+	var keyType domain.APIKeyType
+	if err := a.cache.Get(ctx, authTypeKey(key), &keyType); err != nil {
+		return "", err
+	}
+	return keyType, nil
+}
+
+func authTypeKey(key domain.AuthAPIKey) string {
+	return fmt.Sprintf("auth-type-%s", key)
 }
 
 // getAll gets all values from auth repo
@@ -136,12 +153,13 @@ func (a AuthRepo) getAll(ctx context.Context) (map[domain.AuthAPIKey]string, boo
 	return results, true
 }
 
-func apiEnvMapToAuthConfig(config map[domain.AuthAPIKey]string) []domain.AuthConfig {
+func apiEnvMapToAuthConfig(config map[domain.AuthAPIKey]string, keyTypes map[domain.AuthAPIKey]domain.APIKeyType) []domain.AuthConfig {
 	authConfig := []domain.AuthConfig{}
 	for key, env := range config {
 		authConfig = append(authConfig, domain.AuthConfig{
 			APIKey:        key,
 			EnvironmentID: domain.EnvironmentID(env),
+			KeyType:       keyTypes[key],
 		})
 	}
 	return authConfig

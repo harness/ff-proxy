@@ -91,7 +91,6 @@ const (
 	apiKey1         = "apikey1"
 	envID123        = "1234"
 	hashedAPIKey123 = "486089aa445aa0d9ee898f4f38dec4b0d1ee69da3ed7697afb1bdcd46f3fc5ec"
-	apiKey123Token  = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJlbnZpcm9ubWVudCI6ImVudi0xMjMiLCJpYXQiOjE2MzcwNTUyMjUsIm5iZiI6MTYzNzA1NTIyNX0.scUWHotiphYV_xYr3UvEkaUw9CuHQnFThcq3CpPkmu8"
 )
 
 type setupConfig struct {
@@ -228,7 +227,7 @@ func setupHTTPServer(t *testing.T, bypassAuth bool, opts ...setupOpts) *HTTPServ
 	}
 
 	if setupConfig.authRepo == nil {
-		ar, err := repository.NewAuthRepo(setupConfig.cache, config.AuthConfig(), nil)
+		ar, err := repository.NewAuthRepo(setupConfig.cache, config.AuthConfig(), config.AuthKeyTypes(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1111,25 +1110,34 @@ func TestAuthentication(t *testing.T) {
 	testServer := httptest.NewServer(server)
 	defer testServer.Close()
 
-	validAuthToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, &domain.Claims{
-		Environment: "1234",
-	}).SignedString([]byte("secret"))
-	if err != nil {
-		t.Fatal(err)
+	tokenWithType := func(keyType domain.APIKeyType) string {
+		token := jwt.NewWithClaims(jwt.SigningMethodHS256, domain.Claims{
+			Environment: "1234",
+			KeyType:     keyType,
+		})
+		signed, err := token.SignedString([]byte("secret"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signed
 	}
 
-	endpoints := map[string]string{
-		"FeatureConfigs":             "/client/env/1234/feature-configs",
-		"FeatureConfigsByIdentifier": "/client/env/1234/feature-configs/harnessappdemodarkmode",
-		"TargetSegments":             "/client/env/1234/target-segments",
-		"TargetSegmentsByIdentifier": "/client/env/1234/target-segments/flagsTeam",
-		"Evaluations":                "/client/env/1234/target/james/evaluations",
-		"EvaluationsByFeature":       "/client/env/1234/target/james/evaluations/harnessappdemodarkmode",
+	endpoints := map[string]struct {
+		path       string
+		serverOnly bool
+	}{
+		"FeatureConfigs":             {path: "/client/env/1234/feature-configs", serverOnly: true},
+		"FeatureConfigsByIdentifier": {path: "/client/env/1234/feature-configs/harnessappdemodarkmode", serverOnly: true},
+		"TargetSegments":             {path: "/client/env/1234/target-segments", serverOnly: true},
+		"TargetSegmentsByIdentifier": {path: "/client/env/1234/target-segments/flagsTeam", serverOnly: true},
+		"Evaluations":                {path: "/client/env/1234/target/james/evaluations"},
+		"EvaluationsByFeature":       {path: "/client/env/1234/target/james/evaluations/harnessappdemodarkmode"},
 	}
 
 	testCases := map[string]struct {
 		method             string
 		headers            http.Header
+		keyType            domain.APIKeyType
 		expectedStatusCode int
 	}{
 		"Given I make requests to the service endpoints without an auth header": {
@@ -1144,10 +1152,26 @@ func TestAuthentication(t *testing.T) {
 			},
 			expectedStatusCode: http.StatusUnauthorized,
 		},
-		"Given I make requests to the service endpoints with a valid auth header": {
+		"Given I make requests to the service endpoints with a server key auth header": {
 			method: http.MethodGet,
 			headers: http.Header{
-				"Authorization": []string{fmt.Sprintf("Bearer %s", validAuthToken)},
+				"Authorization": []string{fmt.Sprintf("Bearer %s", tokenWithType(domain.APIKeyTypeServer))},
+			},
+			keyType:            domain.APIKeyTypeServer,
+			expectedStatusCode: http.StatusOK,
+		},
+		"Given I make requests to the service endpoints with a client key auth header": {
+			method: http.MethodGet,
+			headers: http.Header{
+				"Authorization": []string{fmt.Sprintf("Bearer %s", tokenWithType(domain.APIKeyTypeClient))},
+			},
+			keyType:            domain.APIKeyTypeClient,
+			expectedStatusCode: http.StatusOK,
+		},
+		"Given I make requests to the service endpoints with a legacy auth header": {
+			method: http.MethodGet,
+			headers: http.Header{
+				"Authorization": []string{fmt.Sprintf("Bearer %s", tokenWithType(""))},
 			},
 			expectedStatusCode: http.StatusOK,
 		},
@@ -1156,8 +1180,8 @@ func TestAuthentication(t *testing.T) {
 	for desc, tc := range testCases {
 		tc := tc
 
-		for endpoint, path := range endpoints {
-			url := fmt.Sprintf("%s%s", testServer.URL, path)
+		for endpoint, endpointConfig := range endpoints {
+			url := fmt.Sprintf("%s%s", testServer.URL, endpointConfig.path)
 
 			req, err := http.NewRequest(http.MethodGet, url, nil)
 			if err != nil {
@@ -1170,8 +1194,13 @@ func TestAuthentication(t *testing.T) {
 				t.Fatal(err)
 			}
 			resp.Body.Close()
-			if ok := assert.Equal(t, tc.expectedStatusCode, resp.StatusCode); !ok {
-				t.Errorf("(%s) - endpoint=%q, expected: %d, got %d", desc, endpoint, tc.expectedStatusCode, resp.StatusCode)
+
+			expectedStatusCode := tc.expectedStatusCode
+			if endpointConfig.serverOnly && expectedStatusCode == http.StatusOK && tc.keyType != domain.APIKeyTypeServer {
+				expectedStatusCode = http.StatusUnauthorized
+			}
+			if ok := assert.Equal(t, expectedStatusCode, resp.StatusCode); !ok {
+				t.Errorf("(%s) - endpoint=%q, expected: %d, got %d", desc, endpoint, expectedStatusCode, resp.StatusCode)
 			}
 		}
 	}
@@ -1307,7 +1336,7 @@ func TestHTTPServer_Stream(t *testing.T) {
 	authRepo, err := repository.NewAuthRepo(cache.NewMemCache(), map[domain.AuthAPIKey]string{
 		domain.NewAuthAPIKey(hashedApiKey):  envID,
 		domain.NewAuthAPIKey(hashedApiKey2): env2,
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1439,7 +1468,7 @@ func TestHTTPServer_StreamValidatesTokenEnvironment(t *testing.T) {
 	hashedAPIKey := hash.NewSha256().Hash(apiKey)
 	hashedAPIKey2 := hash.NewSha256().Hash(apiKey2)
 
-	authRepo, err := repository.NewAuthRepo(cache.NewMemCache(), nil, nil)
+	authRepo, err := repository.NewAuthRepo(cache.NewMemCache(), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1518,6 +1547,7 @@ func TestHTTPServer_StreamValidatesTokenEnvironment(t *testing.T) {
 
 func TestHTTPServer_ValidateEnvironment(t *testing.T) {
 	const tokenEnvironment = "1234"
+	const tokenKeyType = domain.APIKeyTypeServer
 
 	server := setupHTTPServer(t, false)
 	testServer := httptest.NewServer(server)
@@ -1525,6 +1555,7 @@ func TestHTTPServer_ValidateEnvironment(t *testing.T) {
 
 	authToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, &domain.Claims{
 		Environment: tokenEnvironment,
+		KeyType:     tokenKeyType,
 	}).SignedString([]byte("secret"))
 	if err != nil {
 		t.Fatal(err)
@@ -1602,7 +1633,7 @@ func TestHTTPServer_StreamIntegration(t *testing.T) {
 		domain.AuthAPIKey(apiKey1Hash): envID,
 		domain.AuthAPIKey(apiKey2Hash): envID,
 		domain.AuthAPIKey(apiKey3Hash): envID,
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

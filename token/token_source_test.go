@@ -23,15 +23,26 @@ func TestTokenSource_GenerateToken(t *testing.T) {
 	)
 	secret := []byte(`secret`)
 
+	clientKey := "client-key"
+	clientHashedKey := hash.NewSha256().Hash(clientKey)
+	untypedKey := "untyped-key"
+	untypedHashedKey := hash.NewSha256().Hash(untypedKey)
+
 	authRepo, _ := repository.NewAuthRepo(cache.NewMemCache(), map[domain.AuthAPIKey]string{
-		domain.NewAuthAPIKey(hashedKey): envID,
+		domain.NewAuthAPIKey(hashedKey):        envID,
+		domain.NewAuthAPIKey(clientHashedKey):  envID,
+		domain.NewAuthAPIKey(untypedHashedKey): envID,
+	}, map[domain.AuthAPIKey]domain.APIKeyType{
+		domain.NewAuthAPIKey(hashedKey):       domain.APIKeyTypeServer,
+		domain.NewAuthAPIKey(clientHashedKey): domain.APIKeyTypeClient,
 	}, nil)
 	tokenSource := NewTokenSource(log.NoOpLogger{}, authRepo, hash.NewSha256(), secret)
 
 	testCases := map[string]struct {
-		key         string
-		shouldErr   bool
-		expectedEnv string
+		key             string
+		shouldErr       bool
+		expectedEnv     string
+		expectedKeyType domain.APIKeyType
 	}{
 		"Given I call GenerateToken with an empty key": {
 			key:         "",
@@ -43,8 +54,20 @@ func TestTokenSource_GenerateToken(t *testing.T) {
 			shouldErr:   true,
 			expectedEnv: "",
 		},
-		"Given I call GenerateToken with a key that is in the repo": {
-			key:         unhashedKey,
+		"Given I call GenerateToken with a server key that is in the repo": {
+			key:             unhashedKey,
+			shouldErr:       false,
+			expectedEnv:     envID,
+			expectedKeyType: domain.APIKeyTypeServer,
+		},
+		"Given I call GenerateToken with a client key that is in the repo": {
+			key:             clientKey,
+			shouldErr:       false,
+			expectedEnv:     envID,
+			expectedKeyType: domain.APIKeyTypeClient,
+		},
+		"Given I call GenerateToken with a legacy key that has no type": {
+			key:         untypedKey,
 			shouldErr:   false,
 			expectedEnv: envID,
 		},
@@ -70,6 +93,7 @@ func TestTokenSource_GenerateToken(t *testing.T) {
 				claims, ok := token.Claims.(*domain.Claims)
 				assert.True(t, ok)
 				assert.Equal(t, tc.expectedEnv, claims.Environment)
+				assert.Equal(t, tc.expectedKeyType, claims.KeyType)
 				assert.Nil(t, claims.Valid())
 			} else {
 				assert.Equal(t, tc.expectedEnv, actual.Claims().Environment)

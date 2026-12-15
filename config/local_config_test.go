@@ -2,6 +2,7 @@ package config
 
 import (
 	"embed"
+	"encoding/json"
 	"testing"
 
 	"github.com/harness/ff-golang-server-sdk/rest"
@@ -247,6 +248,26 @@ func TestLocalConfig_Auth(t *testing.T) {
 
 	actual := lc.AuthConfig()
 	assert.Equal(t, expected, actual)
+	assert.Equal(t, map[domain.AuthAPIKey]domain.APIKeyType{
+		domain.NewAuthAPIKey(apikey1Hash): "",
+		domain.NewAuthAPIKey(apikey2Hash): "",
+		domain.NewAuthAPIKey(apikey3Hash): "",
+	}, lc.AuthKeyTypes())
+}
+
+func TestLocalConfig_AuthKeyJSON(t *testing.T) {
+	var keys []domain.AuthKey
+	err := json.Unmarshal([]byte(`["legacy-hash",{"key":"typed-hash","type":"Server"}]`), &keys)
+	assert.NoError(t, err)
+	assert.Equal(t, []domain.AuthKey{{Key: "legacy-hash"}, {Key: "typed-hash", Type: domain.APIKeyTypeServer}}, keys)
+
+	lc := LocalConfig{config: map[string]config{
+		"env-1234": {Environment: "1234", Auth: keys},
+	}}
+	assert.Equal(t, map[domain.AuthAPIKey]domain.APIKeyType{
+		domain.NewAuthAPIKey("legacy-hash"): "",
+		domain.NewAuthAPIKey("typed-hash"):  domain.APIKeyTypeServer,
+	}, lc.AuthKeyTypes())
 }
 
 func TestLocalConfig_Segments(t *testing.T) {

@@ -80,7 +80,7 @@ func TestAuthRepo_Get(t *testing.T) {
 		tc := tc
 		t.Run(desc, func(t *testing.T) {
 
-			repo, err := NewAuthRepo(tc.cache, tc.data, tc.approvedEnvs)
+			repo, err := NewAuthRepo(tc.cache, tc.data, nil, tc.approvedEnvs)
 			if err != nil {
 				t.Fatalf("(%s): error = %v", desc, err)
 			}
@@ -96,6 +96,23 @@ func TestAuthRepo_Get(t *testing.T) {
 			assert.Equal(t, tc.expected.strVal, actual)
 		})
 	}
+}
+
+func TestAuthRepo_GetKeyType(t *testing.T) {
+	key := domain.NewAuthAPIKey("foo")
+	repo, err := NewAuthRepo(cache.NewMemCache(), map[domain.AuthAPIKey]string{key: "env-foo"}, map[domain.AuthAPIKey]domain.APIKeyType{key: domain.APIKeyTypeServer}, nil)
+	assert.NoError(t, err)
+
+	keyType, err := repo.GetKeyType(context.Background(), key)
+	assert.NoError(t, err)
+	assert.Equal(t, domain.APIKeyTypeServer, keyType)
+
+	legacyCache := cache.NewMemCache()
+	assert.NoError(t, legacyCache.Set(context.Background(), string(key), "env-foo"))
+	legacyRepo, err := NewAuthRepo(legacyCache, nil, nil, nil)
+	assert.NoError(t, err)
+	_, err = legacyRepo.GetKeyType(context.Background(), key)
+	assert.ErrorIs(t, err, domain.ErrCacheNotFound)
 }
 
 func TestAuthRepo_GetAll(t *testing.T) {
@@ -172,7 +189,7 @@ func TestAuthRepo_GetAll(t *testing.T) {
 		tc := tc
 		t.Run(desc, func(t *testing.T) {
 
-			repo, err := NewAuthRepo(tc.cache, tc.data, tc.approvedEnvs)
+			repo, err := NewAuthRepo(tc.cache, tc.data, nil, tc.approvedEnvs)
 			if err != nil {
 				t.Fatalf("(%s): error = %v", desc, err)
 			}
@@ -240,13 +257,13 @@ func TestAuthRepo_Setup(t *testing.T) {
 		t.Run(desc, func(t *testing.T) {
 
 			// populate initial data
-			_, err := NewAuthRepo(tc.cache, tc.initialData, emptyApprovedEnvironments)
+			_, err := NewAuthRepo(tc.cache, tc.initialData, nil, emptyApprovedEnvironments)
 			if err != nil {
 				t.Fatalf("(%s): error = %v", desc, err)
 			}
 
 			// populate extra data
-			repo, err := NewAuthRepo(tc.cache, tc.extraData, emptyApprovedEnvironments)
+			repo, err := NewAuthRepo(tc.cache, tc.extraData, nil, emptyApprovedEnvironments)
 			if err != nil {
 				t.Fatalf("(%s): error = %v", desc, err)
 			}

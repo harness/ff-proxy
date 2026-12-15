@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/harness/ff-golang-server-sdk/rest"
 	jsoniter "github.com/json-iterator/go"
@@ -115,6 +116,40 @@ func (s *Segment) UnmarshalBinary(b []byte) error {
 // AuthAPIKey is the APIKey type used for authentication lookups
 type AuthAPIKey string
 
+// APIKeyType identifies whether an SDK key belongs to a client or server SDK.
+type APIKeyType string
+
+// SDK key types used in authentication claims and offline configuration.
+const (
+	APIKeyTypeClient APIKeyType = "client"
+	APIKeyTypeServer APIKeyType = "server"
+)
+
+// AuthKey is an API key hash and its SDK type in offline configuration.
+type AuthKey struct {
+	Key  AuthAPIKey `json:"key"`
+	Type APIKeyType `json:"type"`
+}
+
+// UnmarshalJSON accepts both the legacy string format and the typed object format.
+func (a *AuthKey) UnmarshalJSON(data []byte) error {
+	var key AuthAPIKey
+	if err := jsoniter.Unmarshal(data, &key); err == nil {
+		a.Key = key
+		a.Type = ""
+		return nil
+	}
+
+	type authKey AuthKey
+	var parsed authKey
+	if err := jsoniter.Unmarshal(data, &parsed); err != nil {
+		return err
+	}
+	*a = AuthKey(parsed)
+	a.Type = APIKeyType(strings.ToLower(string(a.Type)))
+	return nil
+}
+
 // NewAuthAPIKey creates an AuthAPIKey from a key
 func NewAuthAPIKey(key string) AuthAPIKey {
 	return AuthAPIKey(fmt.Sprintf("auth-key-%s", key))
@@ -143,8 +178,9 @@ func (t Token) Claims() Claims {
 
 // Claims are custom jwt claims used by the proxy for generating a jwt token
 type Claims struct {
-	Environment       string `json:"environment"`
-	ClusterIdentifier string `json:"clusterIdentifier"`
+	Environment       string     `json:"environment"`
+	ClusterIdentifier string     `json:"clusterIdentifier"`
+	KeyType           APIKeyType `json:"key_type,omitempty"`
 	jwt.StandardClaims
 }
 
@@ -155,6 +191,7 @@ type EnvironmentID string
 type AuthConfig struct {
 	APIKey        AuthAPIKey
 	EnvironmentID EnvironmentID
+	KeyType       APIKeyType
 }
 
 // MarshalBinary marshals an EnvironmentID to bytes. Currently it uses json marshaling
