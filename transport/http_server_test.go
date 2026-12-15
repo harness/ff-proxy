@@ -1574,9 +1574,39 @@ func TestHTTPServer_ValidateEnvironment(t *testing.T) {
 			expectedStatus: http.StatusOK,
 		},
 		{
-			name:           "mismatched client environment",
+			name:           "mismatched feature configs environment",
 			method:         http.MethodGet,
 			path:           "/client/env/5678/feature-configs",
+			expectedStatus: http.StatusUnauthorized,
+		},
+		{
+			name:           "mismatched feature config environment",
+			method:         http.MethodGet,
+			path:           "/client/env/5678/feature-configs/flag-1",
+			expectedStatus: http.StatusUnauthorized,
+		},
+		{
+			name:           "mismatched target segments environment",
+			method:         http.MethodGet,
+			path:           "/client/env/5678/target-segments",
+			expectedStatus: http.StatusUnauthorized,
+		},
+		{
+			name:           "mismatched target segment environment",
+			method:         http.MethodGet,
+			path:           "/client/env/5678/target-segments/segment-1",
+			expectedStatus: http.StatusUnauthorized,
+		},
+		{
+			name:           "mismatched target evaluations environment",
+			method:         http.MethodGet,
+			path:           "/client/env/5678/target/target-1/evaluations",
+			expectedStatus: http.StatusUnauthorized,
+		},
+		{
+			name:           "mismatched feature evaluation environment",
+			method:         http.MethodGet,
+			path:           "/client/env/5678/target/target-1/evaluations/flag-1",
 			expectedStatus: http.StatusUnauthorized,
 		},
 		{
