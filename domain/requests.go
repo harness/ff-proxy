@@ -52,7 +52,8 @@ type EvaluationsByFeatureRequest struct {
 
 // StreamRequest contains the fields sent in a GET /stream request
 type StreamRequest struct {
-	APIKey string `json:"api_key"`
+	APIKey string  `json:"api_key"`
+	Claims *Claims `json:"-"`
 }
 
 // StreamResponse contains the fields returned by a Stream request

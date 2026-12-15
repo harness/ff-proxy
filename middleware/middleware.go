@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,6 +18,20 @@ import (
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/prometheus/client_golang/prometheus"
 )
+
+type requestContextKey string
+
+func (r requestContextKey) String() string {
+	return string(r)
+}
+
+const tokenClaims requestContextKey = "tokenClaims"
+
+// ClaimsFromContext returns the JWT claims stored by the authentication middleware.
+func ClaimsFromContext(c echo.Context) (*domain.Claims, bool) {
+	claims, ok := c.Get(tokenClaims.String()).(*domain.Claims)
+	return claims, ok
+}
 
 // NewEchoLoggingMiddleware returns a new echo middleware that logs requests and
 // their response
@@ -51,7 +66,8 @@ func NewEchoAuthMiddleware(secret []byte, bypassAuth bool) echo.MiddlewareFunc {
 				return nil, err
 			}
 
-			if _, ok := token.Claims.(*domain.Claims); ok && token.Valid {
+			if claims, ok := token.Claims.(*domain.Claims); ok && token.Valid {
+				c.Set(tokenClaims.String(), claims)
 				return nil, nil
 			}
 			return nil, errors.New("invalid token")
@@ -70,6 +86,44 @@ func NewEchoAuthMiddleware(secret []byte, bypassAuth bool) echo.MiddlewareFunc {
 			return c.JSON(http.StatusUnauthorized, err)
 		},
 	})
+}
+
+// ValidateEnvironment rejects requests whose route environment differs from the JWT environment.
+func ValidateEnvironment(bypassAuth bool) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			if skipValidateEnv(c, bypassAuth) {
+				return next(c)
+			}
+
+			claims, ok := ClaimsFromContext(c)
+			if !ok {
+				return errors.New("missing token claims")
+			}
+
+			envID := c.Param("environment_uuid")
+			if claims.Environment != envID {
+				return echo.NewHTTPError(http.StatusUnauthorized, fmt.Sprintf("Environment ID [%s] mismatch with requested %s", claims.Environment, envID))
+			}
+
+			return next(c)
+		}
+	}
+}
+
+func skipValidateEnv(c echo.Context, bypassAuth bool) bool {
+	if bypassAuth {
+		return true
+	}
+
+	urlPath := c.Request().URL.Path
+
+	switch urlPath {
+	case "/client/auth", "/stream", "/health":
+		return true
+	default:
+		return urlPath == "/metrics" && c.Request().Method == http.MethodGet
+	}
 }
 
 // NewEchoRequestIDMiddleware returns an echo middleware that either uses a

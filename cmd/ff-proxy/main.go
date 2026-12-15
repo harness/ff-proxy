@@ -563,6 +563,7 @@ func main() {
 		middleware.NewEchoRequestIDMiddleware(),
 		middleware.NewEchoLoggingMiddleware(logger),
 		middleware.NewEchoAuthMiddleware([]byte(authSecret), bypassAuth),
+		middleware.ValidateEnvironment(bypassAuth),
 		middleware.NewPrometheusMiddleware(promReg),
 	)
 

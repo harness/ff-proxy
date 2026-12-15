@@ -387,6 +387,10 @@ func (s Service) Stream(ctx context.Context, req domain.StreamRequest) (domain.S
 		return domain.StreamResponse{}, fmt.Errorf("%w: no environment found for apiKey %q", ErrNotFound, req.APIKey)
 	}
 
+	if req.Claims != nil && repoKey != req.Claims.Environment {
+		return domain.StreamResponse{}, fmt.Errorf("%w: Environment ID [%s] mismatch with requested %s", ErrUnauthorised, req.Claims.Environment, repoKey)
+	}
+
 	// If the internal sdk isn't connected to the SAAS stream for an environment then the Proxy shouldn't
 	// accept streaming connections for that environment. We need to do this to avoid SDKs connected to the
 	// Proxy from missing out on flag changes.

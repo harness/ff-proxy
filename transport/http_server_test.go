@@ -19,6 +19,7 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
+	"github.com/golang-jwt/jwt/v4"
 	"github.com/harness-community/go-gripcontrol"
 	"github.com/harness-community/sse/v3"
 	sdkstream "github.com/harness/ff-golang-server-sdk/stream"
@@ -309,6 +310,7 @@ func setupHTTPServer(t *testing.T, bypassAuth bool, opts ...setupOpts) *HTTPServ
 		middleware.NewEchoRequestIDMiddleware(),
 		middleware.NewEchoLoggingMiddleware(logger),
 		middleware.NewEchoAuthMiddleware([]byte(`secret`), bypassAuth),
+		middleware.ValidateEnvironment(bypassAuth),
 		middleware.NewPrometheusMiddleware(prometheus.NewRegistry()),
 	)
 	return server
@@ -1109,6 +1111,13 @@ func TestAuthentication(t *testing.T) {
 	testServer := httptest.NewServer(server)
 	defer testServer.Close()
 
+	validAuthToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, &domain.Claims{
+		Environment: "1234",
+	}).SignedString([]byte("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	endpoints := map[string]string{
 		"FeatureConfigs":             "/client/env/1234/feature-configs",
 		"FeatureConfigsByIdentifier": "/client/env/1234/feature-configs/harnessappdemodarkmode",
@@ -1138,7 +1147,7 @@ func TestAuthentication(t *testing.T) {
 		"Given I make requests to the service endpoints with a valid auth header": {
 			method: http.MethodGet,
 			headers: http.Header{
-				"Authorization": []string{fmt.Sprintf("Bearer %s", apiKey123Token)},
+				"Authorization": []string{fmt.Sprintf("Bearer %s", validAuthToken)},
 			},
 			expectedStatusCode: http.StatusOK,
 		},
@@ -1415,6 +1424,153 @@ func TestHTTPServer_Stream(t *testing.T) {
 				}
 			}
 
+		})
+	}
+}
+
+func TestHTTPServer_StreamValidatesTokenEnvironment(t *testing.T) {
+	const (
+		apiKey        = "apikey1"
+		apiKey2       = "apikey2"
+		environmentID = "1234"
+		environment2  = "5678"
+	)
+
+	hashedAPIKey := hash.NewSha256().Hash(apiKey)
+	hashedAPIKey2 := hash.NewSha256().Hash(apiKey2)
+
+	authRepo, err := repository.NewAuthRepo(cache.NewMemCache(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := setupHTTPServer(t, false,
+		setupWithAuthRepo(authRepo),
+		setupWithSDKClients(&mockSDKClient{data: map[string]bool{
+			environmentID: true,
+			environment2:  true,
+		}}),
+	)
+	if err := authRepo.Add(context.Background(),
+		domain.AuthConfig{APIKey: domain.NewAuthAPIKey(hashedAPIKey), EnvironmentID: environmentID},
+		domain.AuthConfig{APIKey: domain.NewAuthAPIKey(hashedAPIKey2), EnvironmentID: environment2},
+	); err != nil {
+		t.Fatal(err)
+	}
+	testServer := httptest.NewServer(server)
+	defer testServer.Close()
+
+	testCases := []struct {
+		name                string
+		tokenEnvironment    string
+		headerAPIKey        string
+		expectedStatus      int
+		expectedGripChannel string
+	}{
+		{
+			name:                "matching token environment and API key",
+			tokenEnvironment:    environmentID,
+			headerAPIKey:        apiKey,
+			expectedStatus:      http.StatusOK,
+			expectedGripChannel: environmentID,
+		},
+		{
+			name:             "token environment differs from API key environment",
+			tokenEnvironment: environmentID,
+			headerAPIKey:     apiKey2,
+			expectedStatus:   http.StatusUnauthorized,
+		},
+		{
+			name:             "reverse token and API key environments also differ",
+			tokenEnvironment: environment2,
+			headerAPIKey:     apiKey,
+			expectedStatus:   http.StatusUnauthorized,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			authToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, &domain.Claims{
+				Environment: tc.tokenEnvironment,
+			}).SignedString([]byte("secret"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			req, err := http.NewRequest(http.MethodGet, testServer.URL+"/stream", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+authToken)
+			req.Header.Set("API-Key", tc.headerAPIKey)
+
+			resp, err := testServer.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+
+			assert.Equal(t, tc.expectedStatus, resp.StatusCode)
+			assert.Equal(t, tc.expectedGripChannel, resp.Header.Get("Grip-Channel"))
+		})
+	}
+}
+
+func TestHTTPServer_ValidateEnvironment(t *testing.T) {
+	const tokenEnvironment = "1234"
+
+	server := setupHTTPServer(t, false)
+	testServer := httptest.NewServer(server)
+	defer testServer.Close()
+
+	authToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, &domain.Claims{
+		Environment: tokenEnvironment,
+	}).SignedString([]byte("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	testCases := []struct {
+		name           string
+		method         string
+		path           string
+		expectedStatus int
+	}{
+		{
+			name:           "matching client environment",
+			method:         http.MethodGet,
+			path:           "/client/env/1234/feature-configs",
+			expectedStatus: http.StatusOK,
+		},
+		{
+			name:           "mismatched client environment",
+			method:         http.MethodGet,
+			path:           "/client/env/5678/feature-configs",
+			expectedStatus: http.StatusUnauthorized,
+		},
+		{
+			name:           "mismatched metrics environment",
+			method:         http.MethodPost,
+			path:           "/metrics/5678",
+			expectedStatus: http.StatusUnauthorized,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(tc.method, testServer.URL+tc.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+authToken)
+
+			resp, err := testServer.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+
+			assert.Equal(t, tc.expectedStatus, resp.StatusCode)
 		})
 	}
 }
