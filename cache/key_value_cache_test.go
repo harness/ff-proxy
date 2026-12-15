@@ -34,6 +34,19 @@ func TestKeyValCache_Set(t *testing.T) {
 	}
 }
 
+func TestKeyValCache_SetSerialized(t *testing.T) {
+	ctx := context.Background()
+	k := setupTestKeyValCache()
+
+	require.NoError(t, k.SetSerialized(ctx, "validJSON", []byte(`"testValue"`)))
+	var got string
+	require.NoError(t, k.Get(ctx, "validJSON", &got))
+	require.Equal(t, "testValue", got)
+
+	require.ErrorContains(t, k.SetSerialized(ctx, "invalidJSON", []byte("not-json")), "invalid JSON")
+	require.Error(t, k.Get(ctx, "invalidJSON", &got), "invalid data must not be stored")
+}
+
 func TestKeyValCache_Get(t *testing.T) {
 	ctx := context.Background()
 	k := setupTestKeyValCache()

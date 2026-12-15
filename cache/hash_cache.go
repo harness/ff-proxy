@@ -171,6 +171,17 @@ func (hc HashCache) Set(ctx context.Context, key string, value interface{}) erro
 	if err != nil {
 		return fmt.Errorf("unable to marshall config %s %v", latestKey, err)
 	}
+
+	var owned interface{}
+	if hc.latestOnly {
+		owned, err = snapshotPtr(value, v)
+		if err != nil {
+			hc.localCache.Delete(key)
+			hc.recordLocalDelete(key)
+			return fmt.Errorf("HashCache.Set failed to snapshot key=%s for local cache: %w", key, err)
+		}
+	}
+
 	if err := hc.setSerialized(ctx, key, value, v); err != nil {
 		return err
 	}
@@ -204,12 +215,6 @@ func (hc HashCache) Set(ctx context.Context, key string, value interface{}) erro
 	// latest-only: write-through an owned local snapshot so Refresher Set does not
 	// leave a stale-hash entry, and callers cannot share the writer's backing array.
 	if hc.latestOnly {
-		owned, err := snapshotPtr(value, v)
-		if err != nil {
-			hc.localCache.Delete(key)
-			hc.recordLocalDelete(key)
-			return fmt.Errorf("HashCache.Set failed to snapshot key=%s for local cache: %w", key, err)
-		}
 		if setLocalRetained(hc.localCache, key, hashCacheEntry{hash: latestHashString, value: owned, size: size}, 0) {
 			hc.metrics.trackLocalBytes(key, size)
 		}
@@ -243,6 +248,11 @@ func (hc *HashCache) observeSSERefresh(ctx context.Context, key string, jsonByte
 }
 
 func (hc HashCache) Get(ctx context.Context, key string, value interface{}) error {
+	output := reflect.ValueOf(value)
+	if output.Kind() != reflect.Ptr || output.IsNil() {
+		return fmt.Errorf("HashCache.Get requires a non-nil pointer for key=%s", key)
+	}
+
 	data, err, _ := hc.requestGroup.Do(key, func() (interface{}, error) {
 		return hc.get(ctx, key, value)
 	})
@@ -289,7 +299,7 @@ func (hc HashCache) get(ctx context.Context, key string, value interface{}) (int
 		if hc.maxBytes > 0 {
 			encoded, marshalErr := jsoniter.Marshal(value)
 			if marshalErr != nil {
-				return value, nil
+				return value, fmt.Errorf("HashCache.Get failed to size key=%s: %w", key, marshalErr)
 			}
 			size := int64(len(encoded))
 			if setLocalRetained(hc.localCache, hash, hashCacheEntry{hash: hash, value: value, size: size}, 0) {
@@ -304,9 +314,6 @@ func (hc HashCache) get(ctx context.Context, key string, value interface{}) (int
 
 func (hc HashCache) getLatest(ctx context.Context, key string, value interface{}) (interface{}, error) {
 	output := reflect.ValueOf(value)
-	if output.Kind() != reflect.Ptr || output.IsNil() {
-		return nil, fmt.Errorf("HashCache.Get requires a non-nil pointer for key=%s", key)
-	}
 
 	var hash string
 	if err := hc.Cache.Get(ctx, hashKey(key), &hash); err == nil && hash != "" {
@@ -384,16 +391,13 @@ func (hc HashCache) setSerialized(ctx context.Context, key string, value interfa
 	return nil
 }
 
-// snapshotPtr unmarshals an already encoded value into a fresh *T for local retention.
-// If value is already *T, result is still *T (not **T).
-func snapshotPtr(value interface{}, serialized ...[]byte) (interface{}, error) {
+// snapshotPtr unmarshals an encoded value into a fresh *T for local retention.
+// If serialized is nil, it encodes value. Pointer input still returns *T, not **T.
+func snapshotPtr(value interface{}, serialized []byte) (interface{}, error) {
 	if value == nil {
 		return nil, fmt.Errorf("nil snapshot value")
 	}
-	var encoded []byte
-	if len(serialized) > 0 {
-		encoded = serialized[0]
-	}
+	encoded := serialized
 	if encoded == nil {
 		var err error
 		encoded, err = jsoniter.Marshal(value)
@@ -417,6 +421,9 @@ func cloneSnapshot(value interface{}) (interface{}, error) {
 	v := reflect.ValueOf(value)
 	if !v.IsValid() || (v.Kind() == reflect.Ptr && v.IsNil()) {
 		return value, nil
+	}
+	if v.Kind() != reflect.Ptr {
+		return nil, fmt.Errorf("snapshot value must be a pointer, got %s", v.Kind())
 	}
 	b, err := jsoniter.Marshal(value)
 	if err != nil {

@@ -11,26 +11,25 @@ import (
 
 const refreshCoalescerTimeout = time.Minute
 
-type refreshCoalescerState struct {
-	newest      domain.SSEMessage
-	pending     domain.SSEMessage
-	done        chan struct{}
-	err         error
-	initialized bool
-	hasPending  bool
-	running     bool
-	completed   bool
+type refreshFlight struct {
+	newest     domain.SSEMessage
+	pending    domain.SSEMessage
+	done       chan struct{}
+	err        error
+	hasPending bool
+	finishOnce sync.Once
 }
 
 // refreshCoalescer coalesces refreshes for one entity and always applies the
-// highest event version seen by the time the worker runs.
+// highest event version seen by the time the worker runs. Finished flights are
+// removed so the map contains only active work.
 type refreshCoalescer struct {
-	mu     sync.Mutex
-	states map[string]*refreshCoalescerState
+	mu      sync.Mutex
+	flights map[string]*refreshFlight
 }
 
 func newRefreshCoalescer() *refreshCoalescer {
-	return &refreshCoalescer{states: make(map[string]*refreshCoalescerState)}
+	return &refreshCoalescer{flights: make(map[string]*refreshFlight)}
 }
 
 func refreshKey(msg domain.SSEMessage) string {
@@ -41,74 +40,46 @@ func (c *refreshCoalescer) do(ctx context.Context, msg domain.SSEMessage, fn fun
 	key := refreshKey(msg)
 
 	c.mu.Lock()
-	state := c.states[key]
-	if state == nil {
-		state = &refreshCoalescerState{}
-		c.states[key] = state
-	}
-
-	newer := !state.initialized || msg.Version > state.newest.Version
-	if newer {
-		state.newest = msg
-		state.initialized = true
-	}
-
-	if state.running {
-		if newer {
-			state.pending = msg
-			state.hasPending = true
+	if flight := c.flights[key]; flight != nil {
+		if msg.Version > flight.newest.Version {
+			flight.newest = msg
+			flight.pending = msg
+			flight.hasPending = true
 		}
-		done := state.done
 		c.mu.Unlock()
-		return c.wait(ctx, state, done)
+		return c.wait(ctx, flight)
 	}
 
-	if !newer && state.completed && state.err == nil {
-		c.mu.Unlock()
-		return nil
+	flight := &refreshFlight{
+		newest:     msg,
+		pending:    msg,
+		done:       make(chan struct{}),
+		hasPending: true,
 	}
-
-	// A retry for an older event refreshes the newest known version instead.
-	state.pending = state.newest
-	state.hasPending = true
-	state.running = true
-	state.completed = false
-	state.done = make(chan struct{})
-	done := state.done
+	c.flights[key] = flight
 	c.mu.Unlock()
 
-	c.run(ctx, state, fn)
-	return c.result(state, done)
+	c.run(ctx, key, flight, fn)
+	return c.result(flight)
 }
 
-func (c *refreshCoalescer) run(parent context.Context, state *refreshCoalescerState, fn func(context.Context, domain.SSEMessage) error) {
-	finished := false
+func (c *refreshCoalescer) run(parent context.Context, key string, flight *refreshFlight, fn func(context.Context, domain.SSEMessage) error) {
 	defer func() {
-		if finished {
-			return
-		}
 		recovered := recover()
 		c.mu.Lock()
-		defer c.mu.Unlock()
-		if !state.running {
-			return
-		}
-		if recovered != nil {
-			state.err = fmt.Errorf("refresh panic: %v", recovered)
-		}
-		c.finishLocked(state)
+		c.finishLocked(key, flight, recovered)
+		c.mu.Unlock()
 	}()
 
 	for {
 		c.mu.Lock()
-		if !state.hasPending {
-			c.finishLocked(state)
-			finished = true
+		if !flight.hasPending {
+			c.finishLocked(key, flight, nil)
 			c.mu.Unlock()
 			return
 		}
-		current := state.pending
-		state.hasPending = false
+		current := flight.pending
+		flight.hasPending = false
 		c.mu.Unlock()
 
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), refreshCoalescerTimeout)
@@ -116,7 +87,7 @@ func (c *refreshCoalescer) run(parent context.Context, state *refreshCoalescerSt
 		cancel()
 
 		c.mu.Lock()
-		state.err = err
+		flight.err = err
 		c.mu.Unlock()
 	}
 }
@@ -130,25 +101,31 @@ func callRefresh(ctx context.Context, msg domain.SSEMessage, fn func(context.Con
 	return fn(ctx, msg)
 }
 
-// finishLocked completes the current run. c.mu must be held.
-func (c *refreshCoalescer) finishLocked(state *refreshCoalescerState) {
-	state.running = false
-	state.completed = true
-	close(state.done)
+// finishLocked completes a flight once and removes only that flight from the
+// active map. c.mu must be held.
+func (c *refreshCoalescer) finishLocked(key string, flight *refreshFlight, recovered interface{}) {
+	flight.finishOnce.Do(func() {
+		if recovered != nil {
+			flight.err = fmt.Errorf("refresh panic: %v", recovered)
+		}
+		if c.flights[key] == flight {
+			delete(c.flights, key)
+		}
+		close(flight.done)
+	})
 }
 
-func (c *refreshCoalescer) wait(ctx context.Context, state *refreshCoalescerState, done chan struct{}) error {
+func (c *refreshCoalescer) wait(ctx context.Context, flight *refreshFlight) error {
 	select {
-	case <-done:
-		return c.result(state, done)
+	case <-flight.done:
+		return c.result(flight)
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-func (c *refreshCoalescer) result(state *refreshCoalescerState, done chan struct{}) error {
-	<-done
+func (c *refreshCoalescer) result(flight *refreshFlight) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return state.err
+	return flight.err
 }

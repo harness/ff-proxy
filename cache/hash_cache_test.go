@@ -424,6 +424,21 @@ func TestHashCache_SetSerializedAvoidsBackendRemarshal(t *testing.T) {
 	}
 }
 
+func TestHashCache_GetFillMarshalError(t *testing.T) {
+	for _, latestOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("latestOnly=%t", latestOnly), func(t *testing.T) {
+			backend, server := newHashCacheTestBackend(t)
+			hc := NewHashCache(backend, time.Minute, 0, WithLatestOnly(latestOnly), WithMaxLocalBytes(100))
+			key := string(domain.NewFeatureConfigsKey("marshal-error"))
+			require.NoError(t, server.Set(key, `{}`))
+			require.NoError(t, server.Set(hashKey(key), `"hash"`))
+
+			var got badMarshal
+			require.ErrorContains(t, hc.Get(context.Background(), key, &got), "marshal failed")
+		})
+	}
+}
+
 func TestHashCache_Get(t *testing.T) {
 	fooSegment := domain.Segment{Identifier: "foo"}
 
@@ -539,10 +554,10 @@ func TestHashCache_Get(t *testing.T) {
 
 func TestSnapshotPtrAndCloneSnapshot(t *testing.T) {
 	t.Parallel()
-	_, err := snapshotPtr(nil)
+	_, err := snapshotPtr(nil, nil)
 	require.Error(t, err)
 
-	owned, err := snapshotPtr([]string{"a", "b"})
+	owned, err := snapshotPtr([]string{"a", "b"}, nil)
 	require.NoError(t, err)
 	ptr, ok := owned.(*[]string)
 	require.True(t, ok)
@@ -551,7 +566,7 @@ func TestSnapshotPtrAndCloneSnapshot(t *testing.T) {
 
 	// Pointer input must still yield *T, not **T (prod panic if Set ever passed *T).
 	in := []string{"x", "y"}
-	ownedPtr, err := snapshotPtr(&in)
+	ownedPtr, err := snapshotPtr(&in, nil)
 	require.NoError(t, err)
 	_, ok = ownedPtr.(*[]string)
 	require.True(t, ok, "snapshotPtr(*T) must return *T")
@@ -570,15 +585,17 @@ func TestSnapshotPtrAndCloneSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, out)
 
-	_, err = snapshotPtr(make(chan int))
+	_, err = snapshotPtr(make(chan int), nil)
 	require.Error(t, err)
 	_, err = cloneSnapshot(make(chan int))
+	require.Error(t, err)
+	_, err = cloneSnapshot([]string{"not-a-pointer"})
 	require.Error(t, err)
 
 	bad := struct {
 		B *badUnmarshal `json:"b"`
 	}{B: &badUnmarshal{}}
-	_, err = snapshotPtr(bad)
+	_, err = snapshotPtr(bad, nil)
 	require.Error(t, err)
 	_, err = cloneSnapshot(&bad)
 	require.Error(t, err)
@@ -588,6 +605,11 @@ type badUnmarshal struct{}
 
 func (*badUnmarshal) UnmarshalJSON([]byte) error   { return errors.New("boom") }
 func (*badUnmarshal) MarshalJSON() ([]byte, error) { return []byte(`{}`), nil }
+
+type badMarshal struct{}
+
+func (*badMarshal) UnmarshalJSON([]byte) error  { return nil }
+func (badMarshal) MarshalJSON() ([]byte, error) { return nil, errors.New("marshal failed") }
 
 func TestHashCache_getLatest_BadLocalType(t *testing.T) {
 	ctx := context.Background()
@@ -644,12 +666,14 @@ func TestHashCache_ErrorPaths(t *testing.T) {
 
 	t.Run("Set latestOnly snapshot fails", func(t *testing.T) {
 		local := &mockLocalCache{data: map[string]interface{}{key: "stale"}}
-		hc := NewHashCache(&mCache{
+		backend := &mCache{
+			data: map[string]interface{}{},
 			set: func(d map[string]interface{}, k string, v interface{}) error {
 				d[k] = v
 				return nil
 			},
-		}, time.Minute, 0, WithLatestOnly(true))
+		}
+		hc := NewHashCache(backend, time.Minute, 0, WithLatestOnly(true))
 		hc.localCache = local
 		// channel marshals for hash? actually Set marshals first — channel fails earlier.
 		// Use value that marshals then fails snapshot unmarshal.
@@ -658,6 +682,13 @@ func TestHashCache_ErrorPaths(t *testing.T) {
 		}{B: &badUnmarshal{}}))
 		_, ok := local.data[key]
 		require.False(t, ok, "stale local entry must be deleted on snapshot failure")
+		require.Empty(t, backend.data, "an invalid snapshot must not be written to the backend")
+	})
+
+	t.Run("default get rejects non-pointer", func(t *testing.T) {
+		hc := NewHashCache(&mCache{data: map[string]interface{}{}}, time.Minute, 0)
+		var notPtr []string
+		require.Error(t, hc.Get(ctx, key, notPtr))
 	})
 
 	t.Run("getLatest rejects non-pointer", func(t *testing.T) {

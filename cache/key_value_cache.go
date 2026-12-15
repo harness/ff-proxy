@@ -89,8 +89,11 @@ func (k *KeyValCache) Set(ctx context.Context, key string, value interface{}) er
 	return nil
 }
 
-// SetSerialized stores an already marshaled value without encoding it again.
+// SetSerialized stores an already marshaled JSON value without encoding it again.
 func (k *KeyValCache) SetSerialized(ctx context.Context, key string, value []byte) error {
+	if !jsoniter.Valid(value) {
+		return fmt.Errorf("KeyValCache.SetSerialized invalid JSON for key: %q", key)
+	}
 	if err := k.redisClient.Set(ctx, key, value, k.ttl).Err(); err != nil {
 		return fmt.Errorf("%w: KeyValCache.SetSerialized failed for key: %q", err, key)
 	}
