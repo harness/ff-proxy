@@ -98,6 +98,17 @@ func TestAuthRepo_Get(t *testing.T) {
 	}
 }
 
+type authTypeSetErrorCache struct {
+	cache.Cache
+}
+
+func (c authTypeSetErrorCache) Set(ctx context.Context, key string, value interface{}) error {
+	if key == authTypeKey(domain.NewAuthAPIKey("foo")) {
+		return errors.New("set failed")
+	}
+	return c.Cache.Set(ctx, key, value)
+}
+
 func TestAuthRepo_GetKeyType(t *testing.T) {
 	key := domain.NewAuthAPIKey("foo")
 	repo, err := NewAuthRepo(cache.NewMemCache(), map[domain.AuthAPIKey]string{key: "env-foo"}, map[domain.AuthAPIKey]domain.APIKeyType{key: domain.APIKeyTypeServer}, nil)
@@ -113,6 +124,18 @@ func TestAuthRepo_GetKeyType(t *testing.T) {
 	assert.NoError(t, err)
 	_, err = legacyRepo.GetKeyType(context.Background(), key)
 	assert.ErrorIs(t, err, domain.ErrCacheNotFound)
+}
+
+func TestAuthRepo_AddKeyTypeError(t *testing.T) {
+	repo, err := NewAuthRepo(authTypeSetErrorCache{Cache: cache.NewMemCache()}, nil, nil, nil)
+	assert.NoError(t, err)
+
+	err = repo.Add(context.Background(), domain.AuthConfig{
+		APIKey:        domain.NewAuthAPIKey("foo"),
+		EnvironmentID: "env-foo",
+		KeyType:       domain.APIKeyTypeServer,
+	})
+	assert.ErrorContains(t, err, "failed to add authConfig(s)")
 }
 
 func TestAuthRepo_GetAll(t *testing.T) {
