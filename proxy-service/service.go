@@ -432,6 +432,10 @@ func (s Service) Stream(ctx context.Context, req domain.StreamRequest) (domain.S
 		return domain.StreamResponse{}, fmt.Errorf("%w: no environment found for apiKey %q", ErrNotFound, req.APIKey)
 	}
 
+	if req.Claims != nil && envID != req.Claims.Environment {
+		return domain.StreamResponse{}, fmt.Errorf("%w: Environment ID [%s] mismatch with requested %s", ErrUnauthorised, req.Claims.Environment, envID)
+	}
+
 	s.sdkStreamConnected(envID)
 
 	return domain.StreamResponse{GripChannel: envID}, nil

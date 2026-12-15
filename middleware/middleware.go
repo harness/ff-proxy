@@ -30,6 +30,12 @@ const (
 	metricsPath                   = "/metrics"
 )
 
+// ClaimsFromContext returns the JWT claims stored by the authentication middleware.
+func ClaimsFromContext(c echo.Context) (*domain.Claims, bool) {
+	claims, ok := c.Get(tokenClaims.String()).(*domain.Claims)
+	return claims, ok
+}
+
 // keyLookUp checks if the key exists in cache
 type keyLookUp interface {
 	Get(context context.Context, key domain.AuthAPIKey) (string, bool, error)

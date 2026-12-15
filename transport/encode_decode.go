@@ -12,6 +12,7 @@ import (
 
 	"github.com/harness/ff-proxy/v2/domain"
 	"github.com/harness/ff-proxy/v2/log"
+	"github.com/harness/ff-proxy/v2/middleware"
 	proxyservice "github.com/harness/ff-proxy/v2/proxy-service"
 	jsoniter "github.com/json-iterator/go"
 	"github.com/labstack/echo/v4"
@@ -266,9 +267,11 @@ func decodeGetEvaluationsByFeatureRequest(c echo.Context, l log.Logger) (interfa
 // can be passed to the ProxyService
 func decodeGetStreamRequest(c echo.Context, l log.Logger) (interface{}, error) {
 	apiKey := c.Request().Header.Get("API-Key")
+	claims, _ := middleware.ClaimsFromContext(c)
 
 	req := domain.StreamRequest{
 		APIKey: apiKey,
+		Claims: claims,
 	}
 
 	if req.APIKey == "" {

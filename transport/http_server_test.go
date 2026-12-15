@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/golang-jwt/jwt/v4"
 	"github.com/harness-community/sse/v3"
 	sdkstream "github.com/harness/ff-golang-server-sdk/stream"
 	clientgen "github.com/harness/ff-proxy/v2/gen/client"
@@ -1529,6 +1530,88 @@ func TestHTTPServer_Stream(t *testing.T) {
 				}
 			}
 
+		})
+	}
+}
+
+func TestHTTPServer_StreamValidatesTokenEnvironment(t *testing.T) {
+	const (
+		apiKey        = "apikey1"
+		apiKey2       = "apikey2"
+		environmentID = "1234"
+		environment2  = "5678"
+	)
+
+	hashedAPIKey := hash.NewSha256().Hash(apiKey)
+	hashedAPIKey2 := hash.NewSha256().Hash(apiKey2)
+
+	authRepo := repository.NewAuthRepo(cache.NewMemCache())
+	server := setupHTTPServer(t, false,
+		setupWithAuthRepo(authRepo),
+		setupWithHealthySaasStream(func() bool { return true }),
+	)
+	if err := authRepo.Add(context.Background(),
+		domain.AuthConfig{APIKey: domain.NewAuthAPIKey(hashedAPIKey), EnvironmentID: environmentID},
+		domain.AuthConfig{APIKey: domain.NewAuthAPIKey(hashedAPIKey2), EnvironmentID: environment2},
+	); err != nil {
+		t.Fatal(err)
+	}
+	testServer := httptest.NewServer(server)
+	defer testServer.Close()
+
+	testCases := []struct {
+		name                string
+		tokenEnvironment    string
+		headerAPIKey        string
+		expectedStatus      int
+		expectedGripChannel string
+	}{
+		{
+			name:                "matching token environment and API key",
+			tokenEnvironment:    environmentID,
+			headerAPIKey:        apiKey,
+			expectedStatus:      http.StatusOK,
+			expectedGripChannel: environmentID,
+		},
+		{
+			name:             "token environment differs from API key environment",
+			tokenEnvironment: environmentID,
+			headerAPIKey:     apiKey2,
+			expectedStatus:   http.StatusUnauthorized,
+		},
+		{
+			name:             "reverse token and API key environments also differ",
+			tokenEnvironment: environment2,
+			headerAPIKey:     apiKey,
+			expectedStatus:   http.StatusUnauthorized,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			authToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, &domain.Claims{
+				APIKey:      hashedAPIKey,
+				Environment: tc.tokenEnvironment,
+			}).SignedString([]byte("secret"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			req, err := http.NewRequest(http.MethodGet, testServer.URL+"/stream", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+authToken)
+			req.Header.Set("API-Key", tc.headerAPIKey)
+
+			resp, err := testServer.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+
+			assert.Equal(t, tc.expectedStatus, resp.StatusCode)
+			assert.Equal(t, tc.expectedGripChannel, resp.Header.Get("Grip-Channel"))
 		})
 	}
 }
