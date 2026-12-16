@@ -240,7 +240,6 @@ func init() {
 		gcpProfilerEnabledEnv:    gcpProfilerEnabledFlag,
 	})
 
-	flag.Parse()
 }
 
 func initFF(ctx context.Context, cache gosdkCache.Cache, baseURL, eventURL, envID, envIdent, projectIdent, sdkKey string, l log.Logger, eventListener sdkStream.EventStreamListener) {
@@ -285,6 +284,8 @@ func initFF(ctx context.Context, cache gosdkCache.Cache, baseURL, eventURL, envI
 }
 
 func main() {
+	flag.Parse()
+
 	// Setup logger
 	logger, err := log.NewStructuredLogger(logLevel)
 	if err != nil {

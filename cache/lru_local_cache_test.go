@@ -50,6 +50,38 @@ func TestLRULocalCacheDeleteRemovesEntryAndBytes(t *testing.T) {
 	require.Equal(t, int64(0), c.Bytes())
 }
 
+func TestLRULocalCacheJanitorExpiresEntries(t *testing.T) {
+	c := newLRULocalCache(10, 0, 20*time.Millisecond, 5*time.Millisecond, nil)
+	c.Set("a", []byte("x"), 0)
+	require.Eventually(t, func() bool {
+		return c.ItemCount() == 0
+	}, time.Second, time.Millisecond)
+	c.StopJanitor()
+	c.StopJanitor()
+}
+
+func TestLRULocalCacheReplacementAndTrim(t *testing.T) {
+	evicted := make([]string, 0)
+	c := newLRULocalCache(2, 250, time.Minute, 0, func(key string) {
+		evicted = append(evicted, key)
+	})
+	c.Set("a", make([]byte, 76), 0)
+	c.Set("b", make([]byte, 76), 0)
+	c.Set("a", make([]byte, 76), 0)
+	c.Set("a", make([]byte, 127), 0)
+
+	require.LessOrEqual(t, c.Bytes(), int64(250))
+	require.Contains(t, evicted, "b")
+}
+
+func TestApproxValueBytes(t *testing.T) {
+	require.Equal(t, int64(42), approxValueBytes(memoizeCacheEntry{size: 10}))
+	require.Equal(t, int64(256), approxValueBytes(memoizeCacheEntry{}))
+	require.Equal(t, int64(27), approxValueBytes([]byte("abc")))
+	require.Equal(t, int64(27), approxValueBytes("abc"))
+	require.Equal(t, int64(256), approxValueBytes(42))
+}
+
 func TestLRULocalCacheTTLExpiresOnGet(t *testing.T) {
 	c := newLRULocalCache(10, 0, 20*time.Millisecond, 0, nil)
 	c.Set("a", []byte("x"), 0)

@@ -172,6 +172,27 @@ func TestMemoizeCache_makeUnmarshalFunc(t *testing.T) {
 	}
 }
 
+func TestMemoizeCacheMarshalAndUnmarshalErrors(t *testing.T) {
+	c := memoizeCache{Cache: setupTestKeyValCache(), metrics: &mockMetrics{}}
+	_, err := c.makeMarshalFunc(gocache.New(time.Minute, 0))(make(chan int))
+	assert.Error(t, err)
+
+	var output map[string]string
+	err = c.makeUnmarshalFunc(&mockInternalCache{data: map[string]interface{}{}})([]byte("{"), &output)
+	assert.Error(t, err)
+}
+
+func TestMemoizeCacheUnmarshalNonPointerDestination(t *testing.T) {
+	metrics := &mockMetrics{}
+	c := memoizeCache{Cache: setupTestKeyValCache(), metrics: metrics}
+	local := &mockInternalCache{data: map[string]interface{}{}}
+	encoded, err := c.makeMarshalFunc(local)(map[string]string{"hello": "world"})
+	assert.NoError(t, err)
+
+	assert.NoError(t, c.makeUnmarshalFunc(local)(encoded, map[string]string{}))
+	assert.Equal(t, 1, metrics.localCacheUnmarshal)
+}
+
 func TestMemoizeCacheMaxLocalEntries(t *testing.T) {
 	c := NewMemoizeCache(nil, time.Minute, 0, nil, WithMaxLocalEntries(2))
 	mc := c.(memoizeCache)
