@@ -91,6 +91,7 @@ func (r RedisStream) Sub(ctx context.Context, stream string, id string, handleMe
 
 			for _, x := range xs {
 				for _, msg := range x.Messages {
+					id = msg.ID
 					if err := handleMessage(msg.ID, parseRedisMessage(msg.Values)); err != nil {
 						// If we get an EOF error then we'll want to bubble this up since this
 						// signals that there's been a disconnect
@@ -100,7 +101,6 @@ func (r RedisStream) Sub(ctx context.Context, stream string, id string, handleMe
 						continue
 					}
 
-					id = msg.ID
 				}
 			}
 		}

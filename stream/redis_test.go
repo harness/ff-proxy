@@ -97,6 +97,30 @@ func TestRedisStream_Pub(t *testing.T) {
 	}
 }
 
+func TestRedisStream_Sub_AdvancesAfterCallbackError(t *testing.T) {
+	m := miniredis.RunT(t)
+	rc := redis.NewClient(&redis.Options{Addr: m.Addr()})
+	redisStream := NewRedisStream(rc)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	assert.NoError(t, redisStream.Pub(ctx, "test-stream", "not-json"))
+
+	var actualMessages []interface{}
+	err := redisStream.Sub(ctx, "test-stream", "0", func(id string, v interface{}) error {
+		actualMessages = append(actualMessages, v)
+		if len(actualMessages) == 1 {
+			assert.NoError(t, redisStream.Pub(ctx, "test-stream", "{}"))
+			return errors.New("parse error")
+		}
+		cancel()
+		return nil
+	})
+
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []interface{}{"not-json", "{}"}, actualMessages)
+}
+
 func TestRedisStream_Sub(t *testing.T) {
 	type expected struct {
 		messages []interface{}
