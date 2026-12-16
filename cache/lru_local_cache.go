@@ -20,6 +20,7 @@ type lruLocalCache struct {
 	bytes int64
 
 	stopJanitor chan struct{}
+	stopOnce    sync.Once
 }
 
 type lruEntry struct {
@@ -59,11 +60,9 @@ func (c *lruLocalCache) runJanitor(interval time.Duration) {
 }
 
 func (c *lruLocalCache) StopJanitor() {
-	select {
-	case <-c.stopJanitor:
-	default:
+	c.stopOnce.Do(func() {
 		close(c.stopJanitor)
-	}
+	})
 }
 
 func (c *lruLocalCache) DeleteExpired() {

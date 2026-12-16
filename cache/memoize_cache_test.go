@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -256,6 +257,21 @@ func TestMemoizeCacheCloseStopsJanitor(t *testing.T) {
 	time.Sleep(40 * time.Millisecond)
 	require.Equal(t, 1, mc.localCache.(*lruLocalCache).ItemCount())
 	require.NoError(t, wrapped.Close(), "close must be idempotent")
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 20)
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- wrapped.Close()
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
 }
 
 func TestMemoizeCacheChurnBoundedMemory(t *testing.T) {
