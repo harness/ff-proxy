@@ -21,6 +21,7 @@ type lruLocalCache struct {
 	bytes int64
 
 	stopJanitor chan struct{}
+	stopOnce    sync.Once
 }
 
 const hashCacheEntryOverhead int64 = 32
@@ -61,13 +62,11 @@ func (c *lruLocalCache) runJanitor(interval time.Duration) {
 	}
 }
 
-// StopJanitor stops the expiry loop (tests).
+// StopJanitor stops the expiry loop. It is safe for concurrent callers.
 func (c *lruLocalCache) StopJanitor() {
-	select {
-	case <-c.stopJanitor:
-	default:
+	c.stopOnce.Do(func() {
 		close(c.stopJanitor)
-	}
+	})
 }
 
 // DeleteExpired drops TTL-expired entries so they stop counting toward caps.

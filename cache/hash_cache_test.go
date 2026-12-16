@@ -48,6 +48,20 @@ func TestHashCacheCloseIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestHashCacheCloseConcurrent(t *testing.T) {
+	backend, _ := newHashCacheTestBackend(t)
+	hc := NewHashCache(backend, time.Minute, time.Minute, WithMaxLocalEntries(1))
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			hc.Close()
+		}()
+	}
+	wg.Wait()
+}
+
 func TestHashCache_SnapshotRetention(t *testing.T) {
 	for _, mode := range []struct {
 		name    string
