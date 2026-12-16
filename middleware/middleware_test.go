@@ -226,6 +226,7 @@ func TestSkipper(t *testing.T) {
 type mockKeyLookup struct {
 	shouldExist bool
 	keyType     domain.APIKeyType
+	keyTypeErr  error
 }
 
 func (m *mockKeyLookup) Get(_ context.Context, _ domain.AuthAPIKey) (string, bool, error) {
@@ -233,7 +234,7 @@ func (m *mockKeyLookup) Get(_ context.Context, _ domain.AuthAPIKey) (string, boo
 }
 
 func (m *mockKeyLookup) GetKeyType(_ context.Context, _ domain.AuthAPIKey) (domain.APIKeyType, error) {
-	return m.keyType, nil
+	return m.keyType, m.keyTypeErr
 }
 
 func TestNewEchoAuthMiddleware(t *testing.T) {

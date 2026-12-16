@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,6 +13,41 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestNewEchoAuthMiddlewareKeyTypeLookupError(t *testing.T) {
+	currentSecret := []byte("current-secret")
+	legacySecret := []byte("legacy-secret")
+
+	for _, tc := range []struct {
+		name          string
+		signingSecret []byte
+	}{
+		{name: "current secret", signingSecret: currentSecret},
+		{name: "legacy secret", signingSecret: legacySecret},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claims := &domain.Claims{APIKey: "hashed-key", Environment: "env"}
+			token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(tc.signingSecret)
+			require.NoError(t, err)
+
+			e := echo.New()
+			req := httptest.NewRequest(http.MethodGet, "/client/env/env/feature-configs", nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			c := e.NewContext(req, rec)
+			c.SetPath(domain.FeatureConfigsRoute)
+			repo := &mockKeyLookup{shouldExist: true, keyTypeErr: errors.New("cache failure")}
+			handler := NewEchoAuthMiddleware(nil, repo, currentSecret, [][]byte{legacySecret}, false, prometheus.NewRegistry())(func(c echo.Context) error {
+				return c.NoContent(http.StatusOK)
+			})
+			_ = handler(c)
+
+			assert.Equal(t, http.StatusUnauthorized, rec.Code)
+			_, ok := c.Get(tokenClaims.String()).(*domain.Claims)
+			assert.False(t, ok)
+		})
+	}
+}
 
 func TestNewEchoAuthMiddlewareResolvesPreUpgradeTokenType(t *testing.T) {
 	secret := []byte("current-secret")
