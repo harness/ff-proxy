@@ -92,6 +92,21 @@ func TestKeyValCache_Get(t *testing.T) {
 	}
 }
 
+func TestKeyValCache_GetSerialized(t *testing.T) {
+	ctx := context.Background()
+	k := setupTestKeyValCache()
+	require.NoError(t, k.Set(ctx, "testKey", "testValue"))
+
+	var got string
+	serialized, err := k.GetSerialized(ctx, "testKey", &got)
+	require.NoError(t, err)
+	assert.Equal(t, "testValue", got)
+	assert.JSONEq(t, `"testValue"`, string(serialized))
+
+	_, err = k.GetSerialized(ctx, "nonexistentKey", &got)
+	require.ErrorIs(t, err, domain.ErrCacheNotFound)
+}
+
 func TestKeyValCache_Delete(t *testing.T) {
 	ctx := context.Background()
 	k := setupTestKeyValCache()

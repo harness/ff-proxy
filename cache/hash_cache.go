@@ -296,19 +296,18 @@ func (hc HashCache) get(ctx context.Context, key string, value interface{}) (int
 		}
 	}
 
-	// fetch from redis
-	err = hc.Cache.Get(ctx, key, value)
+	var size int64
+	if hc.maxBytes > 0 {
+		size, err = hc.getWithSize(ctx, key, value)
+	} else {
+		err = hc.Cache.Get(ctx, key, value)
+	}
 	if err != nil {
 		return value, err
 	}
 	// set the value in local
 	if hash != "" {
 		if hc.maxBytes > 0 {
-			encoded, marshalErr := jsoniter.Marshal(value)
-			if marshalErr != nil {
-				return value, fmt.Errorf("HashCache.Get failed to size key=%s: %w", key, marshalErr)
-			}
-			size := int64(len(encoded))
 			if setLocalRetained(hc.localCache, hash, hashCacheEntry{hash: hash, value: value, size: size}, 0) {
 				hc.recordLocalFill(hash, key, size)
 			}
@@ -316,7 +315,7 @@ func (hc HashCache) get(ctx context.Context, key string, value interface{}) (int
 			hc.recordLocalFill(hash, key, 0)
 		}
 	}
-	return value, err
+	return value, nil
 }
 
 func (hc HashCache) getLatest(ctx context.Context, key string, value interface{}) (interface{}, error) {
@@ -343,18 +342,17 @@ func (hc HashCache) getLatest(ctx context.Context, key string, value interface{}
 	// Own the decode destination so reusing a caller's output cannot mutate the
 	// cached pointer or reuse a previous snapshot's slice backing array.
 	data := reflect.New(output.Type().Elem()).Interface()
-	if err := hc.Cache.Get(ctx, key, data); err != nil {
+	var size int64
+	var err error
+	if hc.maxBytes > 0 {
+		size, err = hc.getWithSize(ctx, key, data)
+	} else {
+		err = hc.Cache.Get(ctx, key, data)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if hash != "" {
-		size := int64(0)
-		if hc.maxBytes > 0 {
-			encoded, marshalErr := jsoniter.Marshal(data)
-			if marshalErr != nil {
-				return nil, marshalErr
-			}
-			size = int64(len(encoded))
-		}
 		if setLocalRetained(hc.localCache, key, hashCacheEntry{hash: hash, value: data, size: size}, 0) {
 			hc.recordLocalFill(key, key, size)
 		}
@@ -381,6 +379,27 @@ func (hc HashCache) Delete(ctx context.Context, key string) error {
 		return err
 	}
 	return hc.Cache.Delete(ctx, key)
+}
+
+func (hc HashCache) getWithSize(ctx context.Context, key string, value interface{}) (int64, error) {
+	if cacheWithSerializedReads, ok := hc.Cache.(interface {
+		GetSerialized(ctx context.Context, key string, value interface{}) ([]byte, error)
+	}); ok {
+		serialized, err := cacheWithSerializedReads.GetSerialized(ctx, key, value)
+		if err != nil {
+			return 0, err
+		}
+		return int64(len(serialized)), nil
+	}
+
+	if err := hc.Cache.Get(ctx, key, value); err != nil {
+		return 0, err
+	}
+	serialized, err := jsoniter.Marshal(value)
+	if err != nil {
+		return 0, fmt.Errorf("HashCache.Get failed to size key=%s: %w", key, err)
+	}
+	return int64(len(serialized)), nil
 }
 
 func (hc HashCache) setSerialized(ctx context.Context, key string, value interface{}, serialized []byte) error {

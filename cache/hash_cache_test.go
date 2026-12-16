@@ -436,11 +436,44 @@ func TestHashCache_SetSerializedAvoidsBackendRemarshal(t *testing.T) {
 	}
 }
 
-func TestHashCache_GetFillMarshalError(t *testing.T) {
+func TestHashCache_GetFillUsesSerializedBytes(t *testing.T) {
+	for _, latestOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("latestOnly=%t", latestOnly), func(t *testing.T) {
+			ctx := context.Background()
+			backend, server := newHashCacheTestBackend(t)
+			key := string(domain.NewFeatureConfigsKey("serialized-size"))
+			flags := []domain.FeatureFlag{{Feature: "one"}}
+			require.NoError(t, NewHashCache(backend, time.Minute, 0).Set(ctx, key, flags))
+			serialized, err := server.Get(key)
+			require.NoError(t, err)
+			var latest string
+			require.NoError(t, backend.Get(ctx, hashKey(key), &latest))
+
+			backend.marshalFn = func(interface{}) ([]byte, error) {
+				return nil, errors.New("get-fill must not marshal again")
+			}
+			hc := NewHashCache(backend, time.Minute, 0, WithLatestOnly(latestOnly), WithMaxLocalBytes(1024))
+			var got []domain.FeatureFlag
+			require.NoError(t, hc.Get(ctx, key, &got))
+			require.Equal(t, flags, got)
+
+			localKey := key
+			if !latestOnly {
+				localKey = latest
+			}
+			cached, ok := hc.localCache.Get(localKey)
+			require.True(t, ok)
+			require.Equal(t, int64(len(serialized)), cached.(hashCacheEntry).size)
+		})
+	}
+}
+
+func TestHashCache_GetFillFallbackMarshalError(t *testing.T) {
 	for _, latestOnly := range []bool{false, true} {
 		t.Run(fmt.Sprintf("latestOnly=%t", latestOnly), func(t *testing.T) {
 			backend, server := newHashCacheTestBackend(t)
-			hc := NewHashCache(backend, time.Minute, 0, WithLatestOnly(latestOnly), WithMaxLocalBytes(100))
+			cacheWithoutSerializedReads := struct{ Cache }{Cache: backend}
+			hc := NewHashCache(cacheWithoutSerializedReads, time.Minute, 0, WithLatestOnly(latestOnly), WithMaxLocalBytes(100))
 			key := string(domain.NewFeatureConfigsKey("marshal-error"))
 			require.NoError(t, server.Set(key, `{}`))
 			require.NoError(t, server.Set(hashKey(key), `"hash"`))

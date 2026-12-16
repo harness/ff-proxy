@@ -100,16 +100,29 @@ func (k *KeyValCache) SetSerialized(ctx context.Context, key string, value []byt
 	return nil
 }
 
-// Get gets a value from the cache specified by the key
-func (k *KeyValCache) Get(ctx context.Context, key string, value interface{}) error {
+// GetSerialized gets and decodes a value, returning the bytes read from Redis.
+func (k *KeyValCache) GetSerialized(ctx context.Context, key string, value interface{}) ([]byte, error) {
+	return k.getSerialized(ctx, key, value, "GetSerialized")
+}
+
+func (k *KeyValCache) getSerialized(ctx context.Context, key string, value interface{}, operation string) ([]byte, error) {
 	b, err := k.redisClient.Get(ctx, key).Bytes()
 	if err != nil {
 		if err == redis.Nil {
-			return fmt.Errorf("%w: KeyValCache.Get key %s doesn't exist in cache: %s", domain.ErrCacheNotFound, key, err)
+			return nil, fmt.Errorf("%w: KeyValCache.%s key %s doesn't exist in cache: %s", domain.ErrCacheNotFound, operation, key, err)
 		}
-		return fmt.Errorf("%w: KeyValCache.Get failed for key: %q", err, key)
+		return nil, fmt.Errorf("%w: KeyValCache.%s failed for key: %q", err, operation, key)
 	}
-	return k.unmarshalFn(b, value)
+	if err := k.unmarshalFn(b, value); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// Get gets a value from the cache specified by the key
+func (k *KeyValCache) Get(ctx context.Context, key string, value interface{}) error {
+	_, err := k.getSerialized(ctx, key, value, "Get")
+	return err
 }
 
 // Delete can be used to forcefully remove a key from the cache before it's TTL has expired
