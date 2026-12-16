@@ -83,15 +83,14 @@ func TestRefreshCoalescerSkipsOlderVersions(t *testing.T) {
 		leaderErr <- coalescer.do(context.Background(), refreshMessage(3), refresh)
 	}()
 	<-started
-	olderCtx, cancel := context.WithCancel(context.Background())
-	cancel()
 	go func() {
-		olderErr <- coalescer.do(olderCtx, refreshMessage(2), refresh)
+		olderErr <- coalescer.do(context.Background(), refreshMessage(2), refresh)
 	}()
-	require.ErrorIs(t, <-olderErr, context.Canceled)
+	waitForRefreshWaiters(t, coalescer, 2)
 	close(release)
 
 	require.NoError(t, <-leaderErr)
+	require.NoError(t, <-olderErr)
 	close(calls)
 	require.Equal(t, []int{3}, drainRefreshCalls(calls), "an older event must not replace an active refresh")
 }
@@ -178,39 +177,90 @@ func TestRefreshCoalescerDetachesFetchContext(t *testing.T) {
 
 	waitForNewestVersion(t, coalescer, 2)
 	close(release)
-	require.NoError(t, <-leaderErr)
+	require.ErrorIs(t, <-leaderErr, context.Canceled)
 	require.NoError(t, <-followerErr)
 }
 
-func TestRefreshCoalescerAcceptsUpdateAsWorkerFinishes(t *testing.T) {
-	for i := 0; i < 100; i++ {
-		coalescer := newRefreshCoalescer()
-		firstReturned := make(chan struct{})
-		firstDone := make(chan error, 1)
-		calls := make(chan int, 2)
+func TestRefreshCoalescerLeaderCancellationDoesNotStopWork(t *testing.T) {
+	coalescer := newRefreshCoalescer()
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	release := make(chan struct{})
+	leaderErr := make(chan error, 1)
+	workerErr := make(chan error, 1)
 
-		refresh := func(_ context.Context, msg domain.SSEMessage) error {
-			calls <- msg.Version
-			if msg.Version == 1 {
-				close(firstReturned)
-			}
+	go func() {
+		leaderErr <- coalescer.do(ctx, refreshMessage(1), func(ctx context.Context, _ domain.SSEMessage) error {
+			close(started)
+			<-release
+			workerErr <- ctx.Err()
 			return nil
-		}
+		})
+	}()
+	<-started
+	cancel()
+
+	select {
+	case err := <-leaderErr:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("leader remained blocked after cancellation")
+	}
+	close(release)
+	require.NoError(t, <-workerErr, "detached work must not inherit leader cancellation")
+	require.Eventually(t, func() bool {
+		coalescer.mu.Lock()
+		defer coalescer.mu.Unlock()
+		return len(coalescer.flights) == 0
+	}, time.Second, time.Millisecond)
+}
+
+func TestRefreshCoalescerProcessesUpdateAtCompletionBoundary(t *testing.T) {
+	coalescer := newRefreshCoalescer()
+	calls := make(chan int, 2)
+	secondErr := make(chan error, 1)
+	boundaryJoined := make(chan bool, 1)
+	key := refreshKey(refreshMessage(0))
+
+	refresh := func(_ context.Context, msg domain.SSEMessage) error {
+		calls <- msg.Version
+		return nil
+	}
+	coalescer.beforeFinish = func() {
+		coalescer.mu.Lock()
+		coalescer.beforeFinish = nil
+		coalescer.mu.Unlock()
 
 		go func() {
-			firstDone <- coalescer.do(context.Background(), refreshMessage(1), refresh)
+			secondErr <- coalescer.do(context.Background(), refreshMessage(2), refresh)
 		}()
-		<-firstReturned
 
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		err := coalescer.do(ctx, refreshMessage(2), refresh)
-		cancel()
-		require.NoError(t, err)
-		require.NoError(t, <-firstDone)
-		close(calls)
-		require.Equal(t, []int{1, 2}, drainRefreshCalls(calls))
-		require.Empty(t, coalescer.flights)
+		deadline := time.Now().Add(time.Second)
+		for {
+			coalescer.mu.Lock()
+			flight := coalescer.flights[key]
+			joined := flight != nil && flight.waiters == 2
+			coalescer.mu.Unlock()
+			if joined {
+				boundaryJoined <- true
+				return
+			}
+			if time.Now().After(deadline) {
+				boundaryJoined <- false
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
 	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	require.NoError(t, coalescer.do(ctx, refreshMessage(1), refresh))
+	require.True(t, <-boundaryJoined, "second caller did not join at the completion boundary")
+	require.NoError(t, <-secondErr)
+	close(calls)
+	require.Equal(t, []int{1, 2}, drainRefreshCalls(calls))
+	require.Empty(t, coalescer.flights)
 }
 
 func TestRefreshCoalescerOldFinishDoesNotTouchNewerFlight(t *testing.T) {
@@ -272,6 +322,16 @@ func TestRefreshCoalescerRecoversPanicAndAllowsRetry(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, 2, calls)
+}
+
+func waitForRefreshWaiters(t *testing.T, coalescer *refreshCoalescer, waiters int) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		coalescer.mu.Lock()
+		defer coalescer.mu.Unlock()
+		flight := coalescer.flights[refreshKey(refreshMessage(0))]
+		return flight != nil && flight.waiters == waiters
+	}, time.Second, time.Millisecond)
 }
 
 func waitForNewestVersion(t *testing.T, coalescer *refreshCoalescer, version int) {

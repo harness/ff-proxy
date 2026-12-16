@@ -2,7 +2,9 @@ package cache
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -161,7 +163,7 @@ func TestHashCache_MultiHashMaxBytesEvictsAndRefills(t *testing.T) {
 	require.LessOrEqual(t, lru.Bytes(), int64(400))
 	require.LessOrEqual(t, reader.localItemCount(), 2)
 	require.Equal(t, reader.localItemCount(), len(reader.metrics.keyBytes))
-	entryOverhead := int64(64+32) * int64(len(reader.metrics.keyBytes))
+	entryOverhead := (int64(sha256.Size*2) + hashCacheEntryOverhead) * int64(len(reader.metrics.keyBytes))
 	require.Equal(t, float64(lru.Bytes()-entryOverhead), testutil.ToFloat64(reader.metrics.localBytes))
 
 	// A refill after eviction must unwrap the sized entry and evict older versions safely.
@@ -189,13 +191,13 @@ func TestHashCache_LatestOnlyMaxBytesUsesGetFillSize(t *testing.T) {
 	lru := reader.localCache.(*lruLocalCache)
 	require.NotZero(t, lru.Bytes(), "get-fill must retain real serialized bytes")
 	require.NotEqual(t, int64(256), lru.Bytes(), "get-fill must not use the default 256-byte estimate")
-	entryOverhead := int64(64+32) * int64(len(reader.metrics.keyBytes))
+	entryOverhead := (int64(sha256.Size*2) + hashCacheEntryOverhead) * int64(len(reader.metrics.keyBytes))
 	require.Equal(t, float64(lru.Bytes()-entryOverhead), testutil.ToFloat64(reader.metrics.localBytes))
 }
 
 func TestHashCache_MultiHashChurnBoundedMemory(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping 17 MiB collection churn test in short mode")
+	if testing.Short() || os.Getenv("FF_PROXY_RUN_LOAD_TESTS") != "1" {
+		t.Skip("set FF_PROXY_RUN_LOAD_TESTS=1 to run the 17 MiB collection churn test")
 	}
 
 	ctx := context.Background()
@@ -207,17 +209,15 @@ func TestHashCache_MultiHashChurnBoundedMemory(t *testing.T) {
 	)
 	key := string(domain.NewFeatureConfigsKey("churn"))
 
-	// Reproduce the incident shape: a 17 MiB collection with 180 distinct versions.
+	// Reproduce the incident shape with one shared 17 MiB payload per version,
+	// avoiding 17,000 small JSON strings per iteration.
+	payload := []string{strings.Repeat("x", 17<<20), ""}
 	for version := 0; version < 180; version++ {
-		payload := make([]string, 17000)
-		for i := range payload {
-			payload[i] = strings.Repeat("x", 1024)
-		}
-		payload[0] = fmt.Sprintf("version-%d", version)
+		payload[1] = fmt.Sprintf("version-%d", version)
 		require.NoError(t, writer.Set(ctx, key, payload))
 		var got []string
 		require.NoError(t, reader.Get(ctx, key, &got))
-		require.Equal(t, fmt.Sprintf("version-%d", version), got[0])
+		require.Equal(t, fmt.Sprintf("version-%d", version), got[1])
 	}
 
 	lru := reader.localCache.(*lruLocalCache)

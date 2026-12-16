@@ -23,6 +23,8 @@ type lruLocalCache struct {
 	stopJanitor chan struct{}
 }
 
+const hashCacheEntryOverhead int64 = 32
+
 type lruEntry struct {
 	key   string
 	value interface{}
@@ -212,7 +214,7 @@ func approxValueBytes(v interface{}) int64 {
 	switch x := v.(type) {
 	case hashCacheEntry:
 		if x.size > 0 {
-			return x.size + int64(len(x.hash)) + 32
+			return x.size + int64(len(x.hash)) + hashCacheEntryOverhead
 		}
 		return 256
 	case []byte:
