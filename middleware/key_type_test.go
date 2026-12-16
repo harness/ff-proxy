@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,6 +14,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestResolveAPIKeyTypeReturnsCacheFailure(t *testing.T) {
+	claims := &domain.Claims{APIKey: "auth-key-hash"}
+	err := resolveAPIKeyType(context.Background(), &mockKeyLookup{keyTypeErr: errors.New("cache failed")}, claims)
+	assert.ErrorContains(t, err, "cache failed")
+}
 
 func TestNewEchoAuthMiddlewareResolvesPreUpgradeTokenType(t *testing.T) {
 	secret := []byte("current-secret")

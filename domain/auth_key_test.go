@@ -44,6 +44,10 @@ func TestToProxyConfigMapsAPIKeyDetails(t *testing.T) {
 	}
 }
 
+func TestNewAuthTypeKey(t *testing.T) {
+	assert.Equal(t, "auth-type-auth-key-hash", NewAuthTypeKey(NewAuthAPIKey("hash")))
+}
+
 func TestEffectiveAPIKeys(t *testing.T) {
 	legacy := Environments{APIKeys: []string{"legacy"}}
 	assert.Equal(t, []AuthKey{{Key: "legacy"}}, legacy.EffectiveAPIKeys())
