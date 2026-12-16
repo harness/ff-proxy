@@ -127,8 +127,8 @@ const (
 
 // AuthKey is an API key hash and its SDK type in offline configuration.
 type AuthKey struct {
-	Key  AuthAPIKey `json:"key"`
-	Type APIKeyType `json:"type"`
+	Key  AuthAPIKey `json:"key" yaml:"key"`
+	Type APIKeyType `json:"type" yaml:"type"`
 }
 
 // UnmarshalJSON accepts both the legacy string format and the typed object format.
@@ -143,6 +143,25 @@ func (a *AuthKey) UnmarshalJSON(data []byte) error {
 	type authKey AuthKey
 	var parsed authKey
 	if err := jsoniter.Unmarshal(data, &parsed); err != nil {
+		return err
+	}
+	*a = AuthKey(parsed)
+	a.Type = APIKeyType(strings.ToLower(string(a.Type)))
+	return nil
+}
+
+// UnmarshalYAML accepts both the legacy string format and the typed object format.
+func (a *AuthKey) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	var key AuthAPIKey
+	if err := unmarshal(&key); err == nil {
+		a.Key = key
+		a.Type = ""
+		return nil
+	}
+
+	type authKey AuthKey
+	var parsed authKey
+	if err := unmarshal(&parsed); err != nil {
 		return err
 	}
 	*a = AuthKey(parsed)
