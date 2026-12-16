@@ -843,6 +843,9 @@ func main() {
 		<-ctx.Done()
 		logger.Info("received interrupt, shutting down server...")
 
+		if hashCache != nil {
+			hashCache.Close()
+		}
 		if err := server.Shutdown(ctx); err != nil {
 			logger.Error("server error'd during shutdown", "err", err)
 			os.Exit(1)

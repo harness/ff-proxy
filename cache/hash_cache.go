@@ -104,6 +104,13 @@ func NewHashCache(c Cache, defaultExpiration, cleanupInterval time.Duration, opt
 	return hc
 }
 
+// Close stops the custom LRU janitor. It is safe to call more than once.
+func (hc *HashCache) Close() {
+	if local, ok := hc.localCache.(*lruLocalCache); ok {
+		local.StopJanitor()
+	}
+}
+
 func (hc *HashCache) localItemCount() int {
 	switch c := hc.localCache.(type) {
 	case *gocache.Cache:

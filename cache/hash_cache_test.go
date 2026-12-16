@@ -36,6 +36,18 @@ func newHashCacheTestBackend(t *testing.T) (*KeyValCache, *miniredis.Miniredis) 
 	return NewKeyValCache(client), server
 }
 
+func TestHashCacheCloseIsIdempotent(t *testing.T) {
+	backend, _ := newHashCacheTestBackend(t)
+	for _, options := range [][]HashCacheOption{
+		nil,
+		{WithMaxLocalEntries(1)},
+	} {
+		hc := NewHashCache(backend, time.Minute, time.Minute, options...)
+		hc.Close()
+		hc.Close()
+	}
+}
+
 func TestHashCache_SnapshotRetention(t *testing.T) {
 	for _, mode := range []struct {
 		name    string
