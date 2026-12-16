@@ -81,7 +81,7 @@ RUN apt-get update \
  && apt-get -y upgrade \
  && apt-get install -y --no-install-recommends \
       libqt6core6 libqt6network6 libzmq5 \
-      libdbus-1-3=1.14.10-4ubuntu4.2 \
+      libdbus-1-3 \
       libsodium23 libtasn1-6 \
       ca-certificates \
       libcurl4t64 \
@@ -91,6 +91,9 @@ RUN apt-get update \
  && apt-get -y autoremove \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
+
+# Fail the build if the Ubuntu repository or cache provides an older vulnerable libdbus.
+RUN dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libdbus-1-3)" ge "1.14.10-4ubuntu4.2"
 
 # Copy pushpin from builder (matching original base image)
 COPY --from=pushpin-builder /build/out/ /
