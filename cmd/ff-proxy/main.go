@@ -90,6 +90,8 @@ var (
 	heartbeatInterval     int
 	sdkClients            *domain.SDKClientMap
 	sdkCache              cache.Cache
+	hashCacheMaxEntries   int
+	hashCacheMaxBytes     int64
 	pprofEnabled          bool
 	flagPollInterval      int
 	flagStreamEnabled     bool
@@ -118,6 +120,8 @@ const (
 	redisAddrEnv             = "REDIS_ADDRESS"
 	redisPasswordEnv         = "REDIS_PASSWORD"
 	redisDBEnv               = "REDIS_DB"
+	hashCacheMaxEntriesEnv   = "HASH_CACHE_MAX_ENTRIES"
+	hashCacheMaxBytesEnv     = "HASH_CACHE_MAX_BYTES"
 	apiKeysEnv               = "API_KEYS"
 	targetPollDurationEnv    = "TARGET_POLL_DURATION"
 	metricPostDurationEnv    = "METRIC_POST_DURATION"
@@ -148,6 +152,8 @@ const (
 	redisAddressFlag          = "redis-address"
 	redisPasswordFlag         = "redis-password"
 	redisDBFlag               = "redis-db"
+	hashCacheMaxEntriesFlag   = "hash-cache-max-entries"
+	hashCacheMaxBytesFlag     = "hash-cache-max-bytes"
 	apiKeysFlag               = "api-keys"
 	targetPollDurationFlag    = "target-poll-duration"
 	metricPostDurationFlag    = "metric-post-duration"
@@ -181,6 +187,8 @@ func init() {
 	flag.StringVar(&redisAddress, redisAddressFlag, "", "Redis host:port address")
 	flag.StringVar(&redisPassword, redisPasswordFlag, "", "Optional. Redis password")
 	flag.IntVar(&redisDB, redisDBFlag, 0, "Database to be selected after connecting to the server.")
+	flag.IntVar(&hashCacheMaxEntries, hashCacheMaxEntriesFlag, 0, "Maximum memoized payload entries retained locally. 0 disables the cap.")
+	flag.Int64Var(&hashCacheMaxBytes, hashCacheMaxBytesFlag, 0, "Maximum serialized payload bytes retained locally. 0 disables the cap.")
 	flag.Var(&apiKeys, apiKeysFlag, "API keys to connect with ff-server for each environment")
 	flag.IntVar(&targetPollDuration, targetPollDurationFlag, 0, "How often in seconds the proxy polls feature flags for Target changes. Set to 0 to disable.")
 	flag.IntVar(&metricPostDuration, metricPostDurationFlag, 60, "How often in seconds the proxy posts metrics to Harness. Set to 0 to disable.")
@@ -214,6 +222,8 @@ func init() {
 		redisAddrEnv:             redisAddressFlag,
 		redisPasswordEnv:         redisPasswordFlag,
 		redisDBEnv:               redisDBFlag,
+		hashCacheMaxEntriesEnv:   hashCacheMaxEntriesFlag,
+		hashCacheMaxBytesEnv:     hashCacheMaxBytesFlag,
 		apiKeysEnv:               apiKeysFlag,
 		targetPollDurationEnv:    targetPollDurationFlag,
 		metricPostDurationEnv:    metricPostDurationFlag,
@@ -364,7 +374,14 @@ func main() {
 		}
 		client := redis.NewUniversalClient(&opts)
 		logger.Info("connecting to redis", "address", redisAddress)
-		sdkCache = cache.NewMetricsCache("redis", promReg, cache.NewMemoizeCache(client, 1*time.Minute, 2*time.Minute, cache.NewMemoizeMetrics("proxy", promReg)))
+		sdkCache = cache.NewMetricsCache("redis", promReg, cache.NewMemoizeCache(
+			client,
+			1*time.Minute,
+			2*time.Minute,
+			cache.NewMemoizeMetrics("proxy", promReg),
+			cache.WithMaxLocalEntries(hashCacheMaxEntries),
+			cache.WithMaxLocalBytes(hashCacheMaxBytes),
+		))
 		err = sdkCache.HealthCheck(ctx)
 		if err != nil {
 			logger.Error("failed to connect to redis", "err", err)

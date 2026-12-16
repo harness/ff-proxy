@@ -34,13 +34,52 @@ type internalCache interface {
 
 type memoizeCache struct {
 	Cache
-	metrics memoizeMetrics
+	metrics    memoizeMetrics
+	localCache internalCache
+	maxEntries int
+	maxBytes   int64
+}
+
+type memoizeCacheEntry struct {
+	value interface{}
+	size  int64
+}
+
+// MemoizeCacheOption configures local memoization limits.
+type MemoizeCacheOption func(*memoizeCache)
+
+// WithMaxLocalEntries caps local entries via LRU. Zero disables the cap.
+func WithMaxLocalEntries(n int) MemoizeCacheOption {
+	return func(mc *memoizeCache) {
+		if n > 0 {
+			mc.maxEntries = n
+		}
+	}
+}
+
+// WithMaxLocalBytes caps serialized local payload bytes via LRU. Zero disables the cap.
+func WithMaxLocalBytes(n int64) MemoizeCacheOption {
+	return func(mc *memoizeCache) {
+		if n > 0 {
+			mc.maxBytes = n
+		}
+	}
 }
 
 // NewMemoizeCache creates a memoize cache
-func NewMemoizeCache(rc redis.UniversalClient, defaultExpiration, cleanupInterval time.Duration, metrics memoizeMetrics) Cache {
+func NewMemoizeCache(rc redis.UniversalClient, defaultExpiration, cleanupInterval time.Duration, metrics memoizeMetrics, options ...MemoizeCacheOption) Cache {
 	mc := memoizeCache{}
-	c := gocache.New(defaultExpiration, cleanupInterval)
+	for _, option := range options {
+		option(&mc)
+	}
+
+	var c internalCache
+	if mc.maxEntries > 0 || mc.maxBytes > 0 {
+		c = newLRULocalCache(mc.maxEntries, mc.maxBytes, defaultExpiration, cleanupInterval, nil)
+	} else {
+		c = gocache.New(defaultExpiration, cleanupInterval)
+	}
+	mc.localCache = c
 
 	if metrics == nil {
 		metrics = noOpMetrics{}
@@ -67,7 +106,7 @@ func (m memoizeCache) makeMarshalFunc(ffCache internalCache) func(interface{}) (
 		hasher := md5.New()
 		hasher.Write(data)
 		hash := hasher.Sum(nil)
-		ffCache.Set(string(hash), i, gocache.DefaultExpiration)
+		setMemoizeCacheEntry(ffCache, string(hash), i, int64(len(data)))
 		m.metrics.cacheMarshalInc()
 		return data, nil
 	}
@@ -81,6 +120,7 @@ func (m memoizeCache) makeUnmarshalFunc(ffCache internalCache) func([]byte, inte
 		hasher.Write(bytes)
 		hash := hasher.Sum(nil)
 		if resp, ok := ffCache.Get(string(hash)); ok {
+			resp = memoizeCacheValue(resp)
 			val := reflect.ValueOf(i)
 			if val.Kind() != reflect.Ptr {
 				m.metrics.cacheHitWithUnmarshalInc()
@@ -110,9 +150,24 @@ func (m memoizeCache) makeUnmarshalFunc(ffCache internalCache) func([]byte, inte
 
 		// Because we didn't find these bytes in our local cache.
 		// save them for next time.
-		ffCache.Set(string(hash), i, gocache.DefaultExpiration)
+		setMemoizeCacheEntry(ffCache, string(hash), i, int64(len(bytes)))
 		return nil
 	}
+}
+
+func setMemoizeCacheEntry(c internalCache, key string, value interface{}, size int64) {
+	if _, ok := c.(*lruLocalCache); ok {
+		c.Set(key, memoizeCacheEntry{value: value, size: size}, gocache.DefaultExpiration)
+		return
+	}
+	c.Set(key, value, gocache.DefaultExpiration)
+}
+
+func memoizeCacheValue(value interface{}) interface{} {
+	if entry, ok := value.(memoizeCacheEntry); ok {
+		return entry.value
+	}
+	return value
 }
 
 // MemoizeMetrics implements the memoizeMetrics interface

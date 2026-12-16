@@ -1,6 +1,9 @@
 package cache
 
 import (
+	"fmt"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -167,6 +170,67 @@ func TestMemoizeCache_makeUnmarshalFunc(t *testing.T) {
 			assert.Equal(t, tc.expected.cacheUnmarshal, tc.mocks.metrics.cacheUnmarshal)
 		})
 	}
+}
+
+func TestMemoizeCacheMaxLocalEntries(t *testing.T) {
+	c := NewMemoizeCache(nil, time.Minute, 0, nil, WithMaxLocalEntries(2))
+	mc := c.(memoizeCache)
+	marshal := mc.makeMarshalFunc(mc.localCache)
+
+	for i := 0; i < 10; i++ {
+		_, err := marshal(map[string]string{"version": fmt.Sprintf("%d", i)})
+		assert.NoError(t, err)
+	}
+	lru := mc.localCache.(*lruLocalCache)
+	assert.LessOrEqual(t, lru.ItemCount(), 2)
+}
+
+func TestMemoizeCacheMaxLocalBytes(t *testing.T) {
+	c := NewMemoizeCache(nil, time.Minute, 0, nil, WithMaxLocalBytes(400))
+	mc := c.(memoizeCache)
+	marshal := mc.makeMarshalFunc(mc.localCache)
+
+	for i := 0; i < 10; i++ {
+		_, err := marshal(map[string]string{"payload": strings.Repeat("x", 100), "version": fmt.Sprintf("%d", i)})
+		assert.NoError(t, err)
+	}
+	lru := mc.localCache.(*lruLocalCache)
+	assert.LessOrEqual(t, lru.Bytes(), int64(400))
+	assert.LessOrEqual(t, lru.ItemCount(), 2)
+}
+
+func TestMemoizeCacheCappedEntryRoundTrip(t *testing.T) {
+	c := NewMemoizeCache(nil, time.Minute, 0, nil, WithMaxLocalBytes(1024))
+	mc := c.(memoizeCache)
+	input := map[string]string{"hello": "world"}
+	encoded, err := mc.makeMarshalFunc(mc.localCache)(input)
+	assert.NoError(t, err)
+
+	var output map[string]string
+	assert.NoError(t, mc.makeUnmarshalFunc(mc.localCache)(encoded, &output))
+	assert.Equal(t, input, output)
+}
+
+func TestMemoizeCacheChurnBoundedMemory(t *testing.T) {
+	if testing.Short() || os.Getenv("FF_PROXY_RUN_LOAD_TESTS") != "1" {
+		t.Skip("set FF_PROXY_RUN_LOAD_TESTS=1 to run the 17 MiB collection churn test")
+	}
+
+	c := NewMemoizeCache(nil, time.Minute, 0, nil, WithMaxLocalBytes(64<<20))
+	mc := c.(memoizeCache)
+	marshal := mc.makeMarshalFunc(mc.localCache)
+	payload := strings.Repeat("x", 17<<20)
+	for version := 0; version < 180; version++ {
+		_, err := marshal(map[string]string{
+			"payload": payload,
+			"version": fmt.Sprintf("%d", version),
+		})
+		assert.NoError(t, err)
+	}
+
+	lru := mc.localCache.(*lruLocalCache)
+	assert.LessOrEqual(t, lru.Bytes(), int64(64<<20))
+	assert.LessOrEqual(t, lru.ItemCount(), 3)
 }
 
 func mustMarshal(v interface{}) []byte {
