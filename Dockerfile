@@ -86,6 +86,7 @@ RUN apt-get update \
       libcurl4t64 \
       libssl3t64 openssl \
       libc-bin libc6 perl-base libglib2.0-0t64 libxml2 \
+      libstdc++6 libgcc-s1 libgomp1 gcc-14-base \
  && apt-get -y autoremove \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
