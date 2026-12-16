@@ -3,7 +3,6 @@ package repository
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/harness/ff-proxy/v2/cache"
@@ -11,36 +10,46 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-type setErrorCache struct {
+type keyTypeErrorCache struct {
 	cache.Cache
 }
 
-func (s setErrorCache) Set(ctx context.Context, key string, value interface{}) error {
-	return errors.New("set failed")
-}
-
-type deleteTypeErrorCache struct {
-	cache.Cache
-}
-
-func (d deleteTypeErrorCache) Delete(ctx context.Context, key string) error {
-	if strings.HasPrefix(key, "auth-type-") {
-		return errors.New("delete type failed")
+func (c keyTypeErrorCache) Set(ctx context.Context, key string, value interface{}) error {
+	if key == domain.NewAuthTypeKey(domain.NewAuthAPIKey("hash")) {
+		return errors.New("set failed")
 	}
-	return d.Cache.Delete(ctx, key)
+	return c.Cache.Set(ctx, key, value)
 }
 
-func TestAuthRepoTypeWriteAndDeleteErrors(t *testing.T) {
+func (c keyTypeErrorCache) Delete(ctx context.Context, key string) error {
+	if key == domain.NewAuthTypeKey(domain.NewAuthAPIKey("hash")) {
+		return errors.New("delete failed")
+	}
+	return c.Cache.Delete(ctx, key)
+}
+
+type deleteErrorCache struct {
+	cache.Cache
+}
+
+func (c deleteErrorCache) Delete(context.Context, string) error {
+	return errors.New("delete failed")
+}
+
+func TestAuthRepoKeyTypeErrors(t *testing.T) {
 	ctx := context.Background()
 	key := domain.NewAuthAPIKey("hash")
-	writeRepo := NewAuthRepo(setErrorCache{Cache: cache.NewMemCache()})
-	assert.ErrorContains(t, writeRepo.Add(ctx, domain.AuthConfig{APIKey: key, KeyType: domain.APIKeyTypeServer}), "set failed")
+	repo := NewAuthRepo(keyTypeErrorCache{Cache: cache.NewMemCache()})
 
-	sharedCache := cache.NewMemCache()
-	assert.NoError(t, sharedCache.Set(ctx, string(key), "env"))
-	assert.NoError(t, sharedCache.Set(ctx, domain.NewAuthTypeKey(key), domain.APIKeyTypeServer))
-	deleteRepo := NewAuthRepo(deleteTypeErrorCache{Cache: sharedCache})
-	assert.ErrorContains(t, deleteRepo.Remove(ctx, []string{string(key)}), "delete type failed")
+	err := repo.Add(ctx, domain.AuthConfig{APIKey: key, EnvironmentID: "env", KeyType: domain.APIKeyTypeServer})
+	assert.ErrorContains(t, err, "failed to add authConfig(s)")
+
+	assert.Error(t, repo.Remove(ctx, []string{string(key)}))
+}
+
+func TestInventoryDeleteAssetError(t *testing.T) {
+	inventory := InventoryRepo{cache: deleteErrorCache{Cache: cache.NewMemCache()}}
+	assert.Error(t, inventory.deleteAsset(context.Background(), "hash"))
 }
 
 func TestInventoryDeleteAssetRemovesCompanionType(t *testing.T) {

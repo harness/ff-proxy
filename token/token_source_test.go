@@ -2,6 +2,7 @@ package token
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -85,6 +86,22 @@ func TestTokenSource_GenerateToken(t *testing.T) {
 
 		})
 	}
+}
+
+type keyTypeErrorRepo struct{}
+
+func (keyTypeErrorRepo) Get(context.Context, domain.AuthAPIKey) (string, bool, error) {
+	return "env-a", true, nil
+}
+
+func (keyTypeErrorRepo) GetKeyType(context.Context, domain.AuthAPIKey) (domain.APIKeyType, error) {
+	return "", errors.New("cache failure")
+}
+
+func TestTokenSource_GenerateTokenKeyTypeError(t *testing.T) {
+	tokenSource := NewSource(log.NoOpLogger{}, keyTypeErrorRepo{}, hash.NewSha256(), []byte("secret"))
+	_, err := tokenSource.GenerateToken("key")
+	assert.ErrorContains(t, err, "failed to get key type")
 }
 
 func mustGenerateFakeToken(t *testing.T, secret []byte) string {
