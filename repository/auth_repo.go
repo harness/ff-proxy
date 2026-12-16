@@ -60,7 +60,7 @@ func (a AuthRepo) clearCachedKeys(ctx context.Context, newConfig map[domain.Auth
 		_, ok := envsToAdd[env]
 		if ok {
 			a.cache.Delete(ctx, string(key))
-			a.cache.Delete(ctx, authTypeKey(key))
+			_ = a.cache.Delete(ctx, authTypeKey(key))
 		}
 	}
 }
