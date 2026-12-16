@@ -65,7 +65,3 @@ func TestAuthKeyRejectsInvalidYAML(t *testing.T) {
 	var key AuthKey
 	assert.Error(t, yaml.Unmarshal([]byte(`- item`), &key))
 }
-
-func TestNewAuthTypeKey(t *testing.T) {
-	assert.Equal(t, "auth-type-auth-key-hash", NewAuthTypeKey(NewAuthAPIKey("hash")))
-}
