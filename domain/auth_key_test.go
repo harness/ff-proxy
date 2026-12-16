@@ -80,3 +80,10 @@ func TestAuthKeyUnmarshalJSONRejectsInvalidInput(t *testing.T) {
 		t.Fatal("expected invalid input to return an error")
 	}
 }
+
+func TestAuthKeyUnmarshalYAMLRejectsInvalidInput(t *testing.T) {
+	var key AuthKey
+	if err := yaml.Unmarshal([]byte(`- item`), &key); err == nil {
+		t.Fatal("expected invalid input to return an error")
+	}
+}
