@@ -4,9 +4,31 @@ import (
 	"flag"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestHashCacheDurations(t *testing.T) {
+	testCases := []struct {
+		name        string
+		ttlMinutes  int
+		wantTTL     time.Duration
+		wantCleanup time.Duration
+	}{
+		{name: "default", ttlMinutes: 1, wantTTL: time.Minute, wantCleanup: 2 * time.Minute},
+		{name: "custom", ttlMinutes: 5, wantTTL: 5 * time.Minute, wantCleanup: 6 * time.Minute},
+		{name: "zero uses default", ttlMinutes: 0, wantTTL: time.Minute, wantCleanup: 2 * time.Minute},
+		{name: "negative uses default", ttlMinutes: -1, wantTTL: time.Minute, wantCleanup: 2 * time.Minute},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ttl, cleanup := hashCacheDurations(tc.ttlMinutes)
+			require.Equal(t, tc.wantTTL, ttl)
+			require.Equal(t, tc.wantCleanup, cleanup)
+		})
+	}
+}
 
 func TestHashCacheLimitFlagsRegistered(t *testing.T) {
 	for _, name := range []string{hashCacheMaxEntriesFlag, hashCacheMaxBytesFlag} {
@@ -14,6 +36,12 @@ func TestHashCacheLimitFlagsRegistered(t *testing.T) {
 		require.NotNil(t, registered, name)
 		require.Equal(t, "0", registered.DefValue, name)
 	}
+}
+
+func TestHashCacheTTLFlagRegistered(t *testing.T) {
+	registered := flag.Lookup(hashCacheTTLMinutesFlag)
+	require.NotNil(t, registered)
+	require.Equal(t, "1", registered.DefValue)
 }
 
 func TestLoadFlagsFromEnv(t *testing.T) {

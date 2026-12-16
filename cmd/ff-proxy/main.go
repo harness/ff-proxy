@@ -92,6 +92,7 @@ var (
 	sdkCache              cache.Cache
 	hashCacheMaxEntries   int
 	hashCacheMaxBytes     int64
+	hashCacheTTLMinutes   int
 	pprofEnabled          bool
 	flagPollInterval      int
 	flagStreamEnabled     bool
@@ -122,6 +123,7 @@ const (
 	redisDBEnv               = "REDIS_DB"
 	hashCacheMaxEntriesEnv   = "HASH_CACHE_MAX_ENTRIES"
 	hashCacheMaxBytesEnv     = "HASH_CACHE_MAX_BYTES"
+	hashCacheTTLMinutesEnv   = "HASH_CACHE_TTL_MINUTES"
 	apiKeysEnv               = "API_KEYS"
 	targetPollDurationEnv    = "TARGET_POLL_DURATION"
 	metricPostDurationEnv    = "METRIC_POST_DURATION"
@@ -154,6 +156,7 @@ const (
 	redisDBFlag               = "redis-db"
 	hashCacheMaxEntriesFlag   = "hash-cache-max-entries"
 	hashCacheMaxBytesFlag     = "hash-cache-max-bytes"
+	hashCacheTTLMinutesFlag   = "hash-cache-ttl-minutes"
 	apiKeysFlag               = "api-keys"
 	targetPollDurationFlag    = "target-poll-duration"
 	metricPostDurationFlag    = "metric-post-duration"
@@ -189,6 +192,7 @@ func init() {
 	flag.IntVar(&redisDB, redisDBFlag, 0, "Database to be selected after connecting to the server.")
 	flag.IntVar(&hashCacheMaxEntries, hashCacheMaxEntriesFlag, 0, "Maximum memoized payload entries retained locally. 0 disables the cap.")
 	flag.Int64Var(&hashCacheMaxBytes, hashCacheMaxBytesFlag, 0, "Maximum serialized payload bytes retained locally. 0 disables the cap.")
+	flag.IntVar(&hashCacheTTLMinutes, hashCacheTTLMinutesFlag, 1, "Local memoization-cache entry TTL in minutes. Cleanup interval is TTL+1 minute.")
 	flag.Var(&apiKeys, apiKeysFlag, "API keys to connect with ff-server for each environment")
 	flag.IntVar(&targetPollDuration, targetPollDurationFlag, 0, "How often in seconds the proxy polls feature flags for Target changes. Set to 0 to disable.")
 	flag.IntVar(&metricPostDuration, metricPostDurationFlag, 60, "How often in seconds the proxy posts metrics to Harness. Set to 0 to disable.")
@@ -224,6 +228,7 @@ func init() {
 		redisDBEnv:               redisDBFlag,
 		hashCacheMaxEntriesEnv:   hashCacheMaxEntriesFlag,
 		hashCacheMaxBytesEnv:     hashCacheMaxBytesFlag,
+		hashCacheTTLMinutesEnv:   hashCacheTTLMinutesFlag,
 		apiKeysEnv:               apiKeysFlag,
 		targetPollDurationEnv:    targetPollDurationFlag,
 		metricPostDurationEnv:    metricPostDurationFlag,
@@ -281,6 +286,14 @@ func initFF(ctx context.Context, cache gosdkCache.Cache, baseURL, eventURL, envI
 	}
 
 	<-ctx.Done()
+}
+
+func hashCacheDurations(ttlMinutes int) (time.Duration, time.Duration) {
+	ttl := time.Duration(ttlMinutes) * time.Minute
+	if ttl <= 0 {
+		ttl = time.Minute
+	}
+	return ttl, ttl + time.Minute
 }
 
 func main() {
@@ -375,10 +388,11 @@ func main() {
 		}
 		client := redis.NewUniversalClient(&opts)
 		logger.Info("connecting to redis", "address", redisAddress)
+		hashCacheTTL, hashCacheCleanup := hashCacheDurations(hashCacheTTLMinutes)
 		sdkCache = cache.NewMetricsCache("redis", promReg, cache.NewMemoizeCache(
 			client,
-			1*time.Minute,
-			2*time.Minute,
+			hashCacheTTL,
+			hashCacheCleanup,
 			cache.NewMemoizeMetrics("proxy", promReg),
 			cache.WithMaxLocalEntries(hashCacheMaxEntries),
 			cache.WithMaxLocalBytes(hashCacheMaxBytes),

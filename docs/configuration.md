@@ -40,6 +40,7 @@ Config required to connect to redis. Note only `REDIS_ADDRESS` is required to co
 | REDIS_DB             | redis-password | (Optional) Redis password.                                         | int    | 0       |
 | HASH_CACHE_MAX_ENTRIES | hash-cache-max-entries | Soft ceiling on local memoization-cache entries, with least-recently-used eviction. `0` = no entry-count cap. | int | 0 |
 | HASH_CACHE_MAX_BYTES | hash-cache-max-bytes | Soft ceiling on approximate local memoization-cache payload bytes, including serialized values and entry overhead. Oversized entries remain available from Redis but are not retained locally. `0` = no byte cap. | int64 | 0 |
+| HASH_CACHE_TTL_MINUTES | hash-cache-ttl-minutes | Local memoization-cache entry TTL in minutes. Background cleanup runs at TTL+1 minute. Values less than or equal to zero use the default. | int | 1 |
 
 **Connecting to Redis via TLS:** To connect to a redis instance which has TLS enabled you should prepend `rediss://` to the beginning of your REDIS_ADDRESS url e.g. `rediss://localhost:6379` 
 
