@@ -3,16 +3,61 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/harness/ff-proxy/v2/cache"
 	clientgen "github.com/harness/ff-proxy/v2/gen/client"
 
 	"github.com/harness/ff-proxy/v2/domain"
 )
+
+func newRepositoryTestHashCache(t *testing.T) (cache.Cache, *miniredis.Miniredis) {
+	t.Helper()
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	return cache.NewHashCache(cache.NewKeyValCache(client), time.Minute, 0), server
+}
+
+func TestFeatureFlagRepoTargetedWrites(t *testing.T) {
+	ctx := context.Background()
+	cacheWithHashes, server := newRepositoryTestHashCache(t)
+	repo := NewFeatureFlagRepo(cacheWithHashes)
+	flags := make([]domain.FeatureFlag, 20)
+	for i := range flags {
+		flags[i] = domain.FeatureFlag{Feature: fmt.Sprintf("flag-%d", i), Version: int64Ptr(1)}
+	}
+	config := domain.FlagConfig{EnvironmentID: "env", FeatureConfigs: flags}
+	require.NoError(t, repo.Add(ctx, config))
+
+	updated := flags[3]
+	updated.OffVariation = "updated"
+	updated.Version = int64Ptr(2)
+	flags[3] = updated
+	before := server.CommandCount()
+	require.NoError(t, repo.ApplyFeaturePatch(ctx, config, updated))
+	require.Equal(t, before+3, server.CommandCount(), "one patch must write one collection body, its hash, and one flag")
+	got, err := repo.GetByIdentifier(ctx, "env", updated.Feature)
+	require.NoError(t, err)
+	require.Equal(t, updated.Feature, got.Feature)
+	require.Equal(t, updated.OffVariation, got.OffVariation)
+	require.Equal(t, updated.Version, got.Version)
+
+	flags = append(flags[:3], flags[4:]...)
+	config.FeatureConfigs = flags
+	before = server.CommandCount()
+	require.NoError(t, repo.ApplyFeatureDelete(ctx, config, updated.Feature))
+	require.Equal(t, before+5, server.CommandCount(), "one delete must write one collection body and hash, then read and delete the individual key and its hash")
+	_, err = repo.GetByIdentifier(ctx, "env", updated.Feature)
+	require.ErrorIs(t, err, domain.ErrCacheNotFound)
+}
 
 var (
 	featureFlagFoo = domain.FeatureFlag{

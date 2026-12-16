@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/harness/ff-proxy/v2/domain"
 	clientgen "github.com/harness/ff-proxy/v2/gen/client"
@@ -590,6 +591,110 @@ func TestRefresher_handleRemoveEnvironmentEvent(t *testing.T) {
 	}
 }
 
+func TestRefresherUsesTargetedWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		domain string
+		event  string
+	}{
+		{name: "feature create", domain: domain.MsgDomainFeature, event: domain.EventCreate},
+		{name: "feature patch", domain: domain.MsgDomainFeature, event: domain.EventPatch},
+		{name: "feature delete", domain: domain.MsgDomainFeature, event: domain.EventDelete},
+		{name: "segment create", domain: domain.MsgDomainSegment, event: domain.EventCreate},
+		{name: "segment patch", domain: domain.MsgDomainSegment, event: domain.EventPatch},
+		{name: "segment delete", domain: domain.MsgDomainSegment, event: domain.EventDelete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var bulkAdds, removes atomic.Int32
+			var featurePatches, featureDeletes, segmentPatches, segmentDeletes atomic.Int32
+			flagRepo := mockFlagRepo{
+				addFn: func(ctx context.Context, values ...domain.FlagConfig) error {
+					bulkAdds.Add(1)
+					return nil
+				},
+				applyFeaturePatchFn: func(ctx context.Context, config domain.FlagConfig, changed ...domain.FeatureFlag) error {
+					featurePatches.Add(1)
+					if len(changed) != 1 {
+						return fmt.Errorf("expected one changed flag, got %d", len(changed))
+					}
+					return nil
+				},
+				applyFeatureDeleteFn: func(ctx context.Context, config domain.FlagConfig, identifier string) error {
+					featureDeletes.Add(1)
+					return nil
+				},
+				removeFn: func(ctx context.Context, id string) error {
+					removes.Add(1)
+					return nil
+				},
+				getFeatureConfigForEnvironmentFn: func(ctx context.Context, envID string) ([]domain.FeatureFlag, bool) {
+					return []domain.FeatureFlag{{Feature: "changed"}, {Feature: "other"}}, true
+				},
+			}
+			segmentRepo := mockSegmentRepo{
+				addFn: func(ctx context.Context, values ...domain.SegmentConfig) error {
+					bulkAdds.Add(1)
+					return nil
+				},
+				applySegmentPatchFn: func(ctx context.Context, config domain.SegmentConfig, changed ...domain.Segment) error {
+					segmentPatches.Add(1)
+					if len(changed) != 1 {
+						return fmt.Errorf("expected one changed segment, got %d", len(changed))
+					}
+					return nil
+				},
+				applySegmentDeleteFn: func(ctx context.Context, config domain.SegmentConfig, identifier string) error {
+					segmentDeletes.Add(1)
+					return nil
+				},
+				removeFn: func(ctx context.Context, id string) error {
+					removes.Add(1)
+					return nil
+				},
+				getSegmentsForEnvironmentFn: func(ctx context.Context, envID string) ([]domain.Segment, bool) {
+					return []domain.Segment{{Identifier: "changed"}, {Identifier: "other"}}, true
+				},
+			}
+			client := mockClientService{
+				getFeatureConfigByIdentifier: func(ctx context.Context, input domain.GetFeatureConfigsByIdentifierInput) (clientgen.FeatureConfig, error) {
+					return clientgen.FeatureConfig{Feature: input.Identifier}, nil
+				},
+				getSegmentByIdentifier: func(ctx context.Context, input domain.GetSegmentByIdentifierInput) (clientgen.Segment, error) {
+					return clientgen.Segment{Identifier: input.Identifier}, nil
+				},
+			}
+			inventory := mockInventoryRepo{
+				patchFn: func(ctx context.Context, key string, patch func(assets map[string]int64) (map[string]int64, error)) error {
+					return nil
+				},
+			}
+			r := NewRefresher(log.NewNoOpLogger(), mockConfig{}, client, inventory, mockAuthRepo{}, flagRepo, segmentRepo, nil)
+			require.NoError(t, r.HandleMessage(context.Background(), domain.SSEMessage{
+				Domain: tc.domain, Event: tc.event, Environment: "env", Identifier: "changed",
+			}))
+
+			require.Zero(t, bulkAdds.Load(), "refresh must not use the bulk Add path")
+			require.Zero(t, removes.Load(), "multi-record delete must not issue a second individual delete")
+			expectedFeaturePatches, expectedFeatureDeletes := int32(0), int32(0)
+			expectedSegmentPatches, expectedSegmentDeletes := int32(0), int32(0)
+			switch {
+			case tc.domain == domain.MsgDomainFeature && tc.event != domain.EventDelete:
+				expectedFeaturePatches = 1
+			case tc.domain == domain.MsgDomainFeature:
+				expectedFeatureDeletes = 1
+			case tc.event != domain.EventDelete:
+				expectedSegmentPatches = 1
+			default:
+				expectedSegmentDeletes = 1
+			}
+			require.Equal(t, expectedFeaturePatches, featurePatches.Load())
+			require.Equal(t, expectedFeatureDeletes, featureDeletes.Load())
+			require.Equal(t, expectedSegmentPatches, segmentPatches.Load())
+			require.Equal(t, expectedSegmentDeletes, segmentDeletes.Load())
+		})
+	}
+}
+
 type mockConfig struct {
 	fetchAndPopulate func(ctx context.Context, inventoryRepo domain.InventoryRepo, authRepo domain.AuthRepo, flagRepo domain.FlagRepo, segmentRepo domain.SegmentRepo) error
 
@@ -716,6 +821,8 @@ func (m mockAuthRepo) Add(ctx context.Context, values ...domain.AuthConfig) erro
 
 type mockFlagRepo struct {
 	addFn                             func(ctx context.Context, values ...domain.FlagConfig) error
+	applyFeaturePatchFn               func(ctx context.Context, config domain.FlagConfig, changed ...domain.FeatureFlag) error
+	applyFeatureDeleteFn              func(ctx context.Context, config domain.FlagConfig, identifier string) error
 	removeFn                          func(ctx context.Context, id string) error
 	removeAllFeaturesForEnvironmentFn func(ctx context.Context, id string) error
 	getFeatureConfigForEnvironmentFn  func(ctx context.Context, envID string) ([]domain.FeatureFlag, bool)
@@ -736,8 +843,27 @@ func (m mockFlagRepo) Add(ctx context.Context, values ...domain.FlagConfig) erro
 	return m.addFn(ctx, values...)
 }
 
+func (m mockFlagRepo) ApplyFeaturePatch(ctx context.Context, config domain.FlagConfig, changed ...domain.FeatureFlag) error {
+	if m.applyFeaturePatchFn != nil {
+		return m.applyFeaturePatchFn(ctx, config, changed...)
+	}
+	return m.addFn(ctx, config)
+}
+
+func (m mockFlagRepo) ApplyFeatureDelete(ctx context.Context, config domain.FlagConfig, identifier string) error {
+	if m.applyFeatureDeleteFn != nil {
+		return m.applyFeatureDeleteFn(ctx, config, identifier)
+	}
+	if err := m.addFn(ctx, config); err != nil {
+		return err
+	}
+	return m.removeFn(ctx, string(domain.NewFeatureConfigKey(config.EnvironmentID, identifier)))
+}
+
 type mockSegmentRepo struct {
 	addFn                             func(ctx context.Context, values ...domain.SegmentConfig) error
+	applySegmentPatchFn               func(ctx context.Context, config domain.SegmentConfig, changed ...domain.Segment) error
+	applySegmentDeleteFn              func(ctx context.Context, config domain.SegmentConfig, identifier string) error
 	removeFn                          func(ctx context.Context, id string) error
 	removeAllSegmentsForEnvironmentFn func(ctx context.Context, envID string) error
 	getSegmentsForEnvironmentFn       func(ctx context.Context, envID string) ([]domain.Segment, bool)
@@ -757,6 +883,23 @@ func (m mockSegmentRepo) RemoveAllSegmentsForEnvironment(ctx context.Context, id
 
 func (m mockSegmentRepo) Add(ctx context.Context, values ...domain.SegmentConfig) error {
 	return m.addFn(ctx, values...)
+}
+
+func (m mockSegmentRepo) ApplySegmentPatch(ctx context.Context, config domain.SegmentConfig, changed ...domain.Segment) error {
+	if m.applySegmentPatchFn != nil {
+		return m.applySegmentPatchFn(ctx, config, changed...)
+	}
+	return m.addFn(ctx, config)
+}
+
+func (m mockSegmentRepo) ApplySegmentDelete(ctx context.Context, config domain.SegmentConfig, identifier string) error {
+	if m.applySegmentDeleteFn != nil {
+		return m.applySegmentDeleteFn(ctx, config, identifier)
+	}
+	if err := m.addFn(ctx, config); err != nil {
+		return err
+	}
+	return m.removeFn(ctx, string(domain.NewSegmentKey(config.EnvironmentID, identifier)))
 }
 
 type mockClientService struct {
@@ -1074,14 +1217,14 @@ func TestRefresher_RetryQueueOnRetryableError(t *testing.T) {
 	defer retryQueue.Close()
 
 	flagRepo := mockFlagRepo{
-		addFn: func(ctx context.Context, values ...domain.FlagConfig) error { return nil },
+		addFn:    func(ctx context.Context, values ...domain.FlagConfig) error { return nil },
 		removeFn: func(ctx context.Context, id string) error { return nil },
 		getFeatureConfigForEnvironmentFn: func(ctx context.Context, envID string) ([]domain.FeatureFlag, bool) {
 			return []domain.FeatureFlag{}, true
 		},
 	}
 	segmentRepo := mockSegmentRepo{
-		addFn: func(ctx context.Context, values ...domain.SegmentConfig) error { return nil },
+		addFn:    func(ctx context.Context, values ...domain.SegmentConfig) error { return nil },
 		removeFn: func(ctx context.Context, id string) error { return nil },
 		getSegmentsForEnvironmentFn: func(ctx context.Context, envID string) ([]domain.Segment, bool) {
 			return []domain.Segment{}, true

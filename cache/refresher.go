@@ -473,8 +473,8 @@ func (s Refresher) handleFetchFeatureEvent(ctx context.Context, msg domain.SSEMe
 	// HashCache.Set reuses its existing marshal for collection/growth metrics via context.
 	ctx = ContextWithSSERefresh(ctx, msg, "feature-configs")
 
-	// Update the cached flagConfig. This will take care of updating the individual cached record stored at env-<id>-feature-config-<identifier> and the collection of featureConfigs stored at env-<id>-feature-configs.
-	if err := s.flagRepo.Add(ctx, domain.FlagConfig{EnvironmentID: env, FeatureConfigs: featureConfigs}); err != nil {
+	// Update the collection and only the individual flag that changed.
+	if err := s.flagRepo.ApplyFeaturePatch(ctx, domain.FlagConfig{EnvironmentID: env, FeatureConfigs: featureConfigs}, updatedFlagConfig); err != nil {
 		return err
 	}
 
@@ -515,22 +515,20 @@ func (s Refresher) handleDeleteFeatureEvent(ctx context.Context, env, identifier
 	features, _ := s.flagRepo.GetFeatureConfigForEnvironment(ctx, env)
 
 	if len(features) > 1 {
-		//delete the identifier
-		err := s.updateFeatureConfigsEntry(ctx, env, identifier, features)
-		if err != nil {
+		// Update the collection and remove the deleted flag together.
+		if err := s.updateFeatureConfigsEntry(ctx, env, identifier, features); err != nil {
 			return err
 		}
-	}
-	// remove deleted flag entry.
-	if err := s.flagRepo.
-		Remove(ctx, featureConfigEntry); err != nil {
-		return err
-	}
-	// remove configs entry if last flag was deleted
-	if len(features) == 1 && features[0].Feature == identifier {
-		err := s.flagRepo.Remove(ctx, featureConfigsEntry)
-		if err != nil {
+	} else {
+		// remove deleted flag entry.
+		if err := s.flagRepo.Remove(ctx, featureConfigEntry); err != nil {
 			return err
+		}
+		// remove configs entry if last flag was deleted
+		if len(features) == 1 && features[0].Feature == identifier {
+			if err := s.flagRepo.Remove(ctx, featureConfigsEntry); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -555,10 +553,10 @@ func (s Refresher) updateFeatureConfigsEntry(ctx context.Context, env string, id
 			updatedFeatures = append(updatedFeatures, f)
 		}
 	}
-	return s.flagRepo.Add(ctx, domain.FlagConfig{
+	return s.flagRepo.ApplyFeatureDelete(ctx, domain.FlagConfig{
 		EnvironmentID:  env,
 		FeatureConfigs: updatedFeatures,
-	})
+	}, identifier)
 }
 
 // handleFetchSegmentEvent handles any PATCH/CREATE Segment events that we receive from Harness Saas.
@@ -614,10 +612,10 @@ func (s Refresher) handleFetchSegmentEvent(ctx context.Context, msg domain.SSEMe
 
 	ctx = ContextWithSSERefresh(ctx, msg, "segments")
 
-	if err := s.segmentRepo.Add(ctx, domain.SegmentConfig{
+	if err := s.segmentRepo.ApplySegmentPatch(ctx, domain.SegmentConfig{
 		EnvironmentID: env,
 		Segments:      segments,
-	}); err != nil {
+	}, updatedSegment); err != nil {
 		return err
 	}
 	// patch the inventory
@@ -633,21 +631,19 @@ func (s Refresher) handleDeleteSegmentEvent(ctx context.Context, env, identifier
 	// get the segment entry for the environment and update it.
 	segments, _ := s.segmentRepo.GetSegmentsForEnvironment(ctx, env)
 	if len(segments) > 1 {
-		//delete the identifier
-		err := s.updateSegmentConfigsEntry(ctx, env, identifier, segments)
-		if err != nil {
+		// Update the collection and remove the deleted segment together.
+		if err := s.updateSegmentConfigsEntry(ctx, env, identifier, segments); err != nil {
 			return err
 		}
-	}
-
-	// remove deleted segment entry.
-	if err := s.segmentRepo.Remove(ctx, identifier); err != nil {
-		return err
-	}
-	if len(segments) == 1 && segments[0].Identifier == identifier {
-		err := s.flagRepo.Remove(ctx, segmentConfigs)
-		if err != nil {
+	} else {
+		// remove deleted segment entry.
+		if err := s.segmentRepo.Remove(ctx, identifier); err != nil {
 			return err
+		}
+		if len(segments) == 1 && segments[0].Identifier == identifier {
+			if err := s.flagRepo.Remove(ctx, segmentConfigs); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -672,10 +668,10 @@ func (s Refresher) updateSegmentConfigsEntry(ctx context.Context, env string, id
 			updatedSegment = append(updatedSegment, s)
 		}
 	}
-	return s.segmentRepo.Add(ctx, domain.SegmentConfig{
+	return s.segmentRepo.ApplySegmentDelete(ctx, domain.SegmentConfig{
 		EnvironmentID: env,
 		Segments:      updatedSegment,
-	})
+	}, identifier)
 }
 
 func addFeatureItems(assets map[string]int64, env string, features []domain.FeatureFlag) (map[string]int64, error) {

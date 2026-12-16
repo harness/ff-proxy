@@ -191,6 +191,17 @@ func (m *mockSegmentRepo) Add(ctx context.Context, config ...domain.SegmentConfi
 	return nil
 }
 
+func (m *mockSegmentRepo) ApplySegmentPatch(ctx context.Context, config domain.SegmentConfig, changed ...domain.Segment) error {
+	return m.Add(ctx, config)
+}
+
+func (m *mockSegmentRepo) ApplySegmentDelete(ctx context.Context, config domain.SegmentConfig, identifier string) error {
+	if err := m.Add(ctx, config); err != nil {
+		return err
+	}
+	return m.Remove(ctx, string(domain.NewSegmentKey(config.EnvironmentID, identifier)))
+}
+
 type mockFlagRepo struct {
 	config []domain.FlagConfig
 
@@ -218,6 +229,17 @@ func (m *mockFlagRepo) Add(ctx context.Context, config ...domain.FlagConfig) err
 	}
 	m.config = append(m.config, config...)
 	return nil
+}
+
+func (m *mockFlagRepo) ApplyFeaturePatch(ctx context.Context, config domain.FlagConfig, changed ...domain.FeatureFlag) error {
+	return m.Add(ctx, config)
+}
+
+func (m *mockFlagRepo) ApplyFeatureDelete(ctx context.Context, config domain.FlagConfig, identifier string) error {
+	if err := m.Add(ctx, config); err != nil {
+		return err
+	}
+	return m.Remove(ctx, string(domain.NewFeatureConfigKey(config.EnvironmentID, identifier)))
 }
 
 type mockClientService struct {

@@ -56,32 +56,60 @@ func (f FeatureFlagRepo) GetByIdentifier(ctx context.Context, envID string, iden
 func (f FeatureFlagRepo) Add(ctx context.Context, config ...domain.FlagConfig) error {
 	errs := []error{}
 	for _, cfg := range config {
-		k := domain.NewFeatureConfigsKey(cfg.EnvironmentID)
-		if err := f.cache.Set(ctx, string(k), cfg.FeatureConfigs); err != nil {
-			errs = append(errs, addError{
-				key:        string(k),
-				identifier: "feature-configs",
-				err:        err,
-			})
-		}
-
-		for _, flag := range cfg.FeatureConfigs {
-			key := domain.NewFeatureConfigKey(cfg.EnvironmentID, flag.Feature)
-
-			if err := f.cache.Set(ctx, string(key), flag); err != nil {
-				errs = append(errs, addError{
-					key:        string(key),
-					identifier: flag.Feature,
-					err:        err,
-				})
-			}
-		}
+		errs = append(errs, f.writeFeaturePatch(ctx, cfg, cfg.FeatureConfigs)...)
 	}
-
 	if len(errs) > 0 {
 		return fmt.Errorf("failed to add flagConfig(s) to cache: %v", errs)
 	}
+	return nil
+}
 
+// ApplyFeaturePatch writes a collection and only the supplied changed flags.
+func (f FeatureFlagRepo) ApplyFeaturePatch(ctx context.Context, config domain.FlagConfig, changed ...domain.FeatureFlag) error {
+	if errs := f.writeFeaturePatch(ctx, config, changed); len(errs) > 0 {
+		return fmt.Errorf("failed to add flagConfig(s) to cache: %v", errs)
+	}
+	return nil
+}
+
+func (f FeatureFlagRepo) writeFeaturePatch(ctx context.Context, config domain.FlagConfig, changed []domain.FeatureFlag) []error {
+	errs := []error{}
+	k := domain.NewFeatureConfigsKey(config.EnvironmentID)
+	if err := f.cache.Set(ctx, string(k), config.FeatureConfigs); err != nil {
+		errs = append(errs, addError{
+			key:        string(k),
+			identifier: "feature-configs",
+			err:        err,
+		})
+	}
+
+	for _, flag := range changed {
+		key := domain.NewFeatureConfigKey(config.EnvironmentID, flag.Feature)
+		if err := f.cache.Set(ctx, string(key), flag); err != nil {
+			errs = append(errs, addError{
+				key:        string(key),
+				identifier: flag.Feature,
+				err:        err,
+			})
+		}
+	}
+	return errs
+}
+
+// ApplyFeatureDelete writes a collection and deletes only the removed flag.
+func (f FeatureFlagRepo) ApplyFeatureDelete(ctx context.Context, config domain.FlagConfig, identifier string) error {
+	errs := []error{}
+	k := domain.NewFeatureConfigsKey(config.EnvironmentID)
+	if err := f.cache.Set(ctx, string(k), config.FeatureConfigs); err != nil {
+		errs = append(errs, addError{key: string(k), identifier: "feature-configs", err: err})
+	}
+	key := domain.NewFeatureConfigKey(config.EnvironmentID, identifier)
+	if err := f.cache.Delete(ctx, string(key)); err != nil {
+		errs = append(errs, addError{key: string(key), identifier: identifier, err: err})
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("failed to delete flagConfig from cache: %v", errs)
+	}
 	return nil
 }
 

@@ -3,15 +3,51 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/harness/ff-proxy/v2/cache"
 	"github.com/harness/ff-proxy/v2/domain"
 	clientgen "github.com/harness/ff-proxy/v2/gen/client"
 )
+
+func TestSegmentRepoTargetedWrites(t *testing.T) {
+	ctx := context.Background()
+	cacheWithHashes, server := newRepositoryTestHashCache(t)
+	repo := NewSegmentRepo(cacheWithHashes)
+	segments := make([]domain.Segment, 20)
+	for i := range segments {
+		segments[i] = domain.Segment{Identifier: fmt.Sprintf("segment-%d", i), Version: int64Ptr(1)}
+	}
+	config := domain.SegmentConfig{EnvironmentID: "env", Segments: segments}
+	require.NoError(t, repo.Add(ctx, config))
+
+	updated := segments[3]
+	updated.Name = "updated"
+	updated.Version = int64Ptr(2)
+	updated.ServingRules = &[]clientgen.GroupServingRule{{Clauses: []clientgen.Clause{{Attribute: "name", Op: "equal", Values: []string{"one"}}}}}
+	segments[3] = updated
+	before := server.CommandCount()
+	require.NoError(t, repo.ApplySegmentPatch(ctx, config, updated))
+	require.Equal(t, before+3, server.CommandCount(), "one patch must write one collection body, its hash, and one segment")
+	got, err := repo.GetByIdentifier(ctx, "env", updated.Identifier)
+	require.NoError(t, err)
+	require.Equal(t, "updated", got.Name)
+	require.NotNil(t, got.Rules)
+	require.Len(t, *got.Rules, 1, "targeted writes must preserve serving-rule conversion")
+
+	segments = append(segments[:3], segments[4:]...)
+	config.Segments = segments
+	before = server.CommandCount()
+	require.NoError(t, repo.ApplySegmentDelete(ctx, config, updated.Identifier))
+	require.Equal(t, before+5, server.CommandCount(), "one delete must write one collection body and hash, then read and delete the individual key and its hash")
+	_, err = repo.GetByIdentifier(ctx, "env", updated.Identifier)
+	require.ErrorIs(t, err, domain.ErrCacheNotFound)
+}
 
 var (
 	segmentFoo = domain.Segment{

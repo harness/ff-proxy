@@ -45,46 +45,67 @@ func (s SegmentRepo) GetByIdentifier(ctx context.Context, envID string, identifi
 }
 
 // Add stores SegmentConfig in the cache
-//
-//nolint:gocognit,cyclop,maintidx,gocyclo
 func (s SegmentRepo) Add(ctx context.Context, config ...domain.SegmentConfig) error {
 	errs := []error{}
-
 	for _, cfg := range config {
-		k := domain.NewSegmentsKey(cfg.EnvironmentID)
-
-		for i, seg := range cfg.Segments {
-			// if segment.serving rules populated and segment.rules is not then convert serving rules to rules
-			if (seg.ServingRules != nil && len(*seg.ServingRules) > 0) && (seg.Rules == nil || len(*seg.Rules) == 0) {
-				rules := domain.ConvertServingRulesToRules(*seg.ServingRules)
-				cfg.Segments[i].Rules = &rules
-			}
-		}
-
-		if err := s.cache.Set(ctx, string(k), cfg.Segments); err != nil {
-			errs = append(errs, addError{
-				key:        string(k),
-				identifier: "segments",
-				err:        err,
-			})
-		}
-
-		for _, seg := range cfg.Segments {
-			key := domain.NewSegmentKey(cfg.EnvironmentID, seg.Identifier)
-			if err := s.cache.Set(ctx, string(key), seg); err != nil {
-				errs = append(errs, addError{
-					key:        string(key),
-					identifier: seg.Identifier,
-					err:        err,
-				})
-			}
-		}
+		normalizeSegmentRules(cfg.Segments)
+		errs = append(errs, s.writeSegmentPatch(ctx, cfg, cfg.Segments)...)
 	}
-
 	if len(errs) > 0 {
 		return fmt.Errorf("failed to add segmentConfig(s) to cache: %v", errs)
 	}
+	return nil
+}
 
+// ApplySegmentPatch writes a collection and only the supplied changed segments.
+func (s SegmentRepo) ApplySegmentPatch(ctx context.Context, config domain.SegmentConfig, changed ...domain.Segment) error {
+	normalizeSegmentRules(config.Segments)
+	normalizeSegmentRules(changed)
+	if errs := s.writeSegmentPatch(ctx, config, changed); len(errs) > 0 {
+		return fmt.Errorf("failed to add segmentConfig(s) to cache: %v", errs)
+	}
+	return nil
+}
+
+func normalizeSegmentRules(segments []domain.Segment) {
+	for i, seg := range segments {
+		if (seg.ServingRules != nil && len(*seg.ServingRules) > 0) && (seg.Rules == nil || len(*seg.Rules) == 0) {
+			rules := domain.ConvertServingRulesToRules(*seg.ServingRules)
+			segments[i].Rules = &rules
+		}
+	}
+}
+
+func (s SegmentRepo) writeSegmentPatch(ctx context.Context, config domain.SegmentConfig, changed []domain.Segment) []error {
+	errs := []error{}
+	k := domain.NewSegmentsKey(config.EnvironmentID)
+	if err := s.cache.Set(ctx, string(k), config.Segments); err != nil {
+		errs = append(errs, addError{key: string(k), identifier: "segments", err: err})
+	}
+	for _, seg := range changed {
+		key := domain.NewSegmentKey(config.EnvironmentID, seg.Identifier)
+		if err := s.cache.Set(ctx, string(key), seg); err != nil {
+			errs = append(errs, addError{key: string(key), identifier: seg.Identifier, err: err})
+		}
+	}
+	return errs
+}
+
+// ApplySegmentDelete writes a collection and deletes only the removed segment.
+func (s SegmentRepo) ApplySegmentDelete(ctx context.Context, config domain.SegmentConfig, identifier string) error {
+	errs := []error{}
+	normalizeSegmentRules(config.Segments)
+	k := domain.NewSegmentsKey(config.EnvironmentID)
+	if err := s.cache.Set(ctx, string(k), config.Segments); err != nil {
+		errs = append(errs, addError{key: string(k), identifier: "segments", err: err})
+	}
+	key := domain.NewSegmentKey(config.EnvironmentID, identifier)
+	if err := s.cache.Delete(ctx, string(key)); err != nil {
+		errs = append(errs, addError{key: string(key), identifier: identifier, err: err})
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("failed to delete segmentConfig from cache: %v", errs)
+	}
 	return nil
 }
 
