@@ -484,6 +484,42 @@ func TestHashCache_GetFillFallbackMarshalError(t *testing.T) {
 	}
 }
 
+type getErrorCache struct {
+	Cache
+	errKey string
+}
+
+func (c getErrorCache) Get(ctx context.Context, key string, value interface{}) error {
+	if key == c.errKey {
+		return errors.New("get failed")
+	}
+	return c.Cache.Get(ctx, key, value)
+}
+
+func TestHashCache_GetFillReadErrors(t *testing.T) {
+	for _, latestOnly := range []bool{false, true} {
+		for _, fallback := range []bool{false, true} {
+			t.Run(fmt.Sprintf("latestOnly=%t fallback=%t", latestOnly, fallback), func(t *testing.T) {
+				ctx := context.Background()
+				backend, server := newHashCacheTestBackend(t)
+				key := string(domain.NewFeatureConfigsKey("read-error"))
+				flags := []domain.FeatureFlag{{Feature: "one"}}
+				require.NoError(t, NewHashCache(backend, time.Minute, 0).Set(ctx, key, flags))
+
+				var cache Cache = backend
+				if fallback {
+					cache = getErrorCache{Cache: backend, errKey: key}
+				} else {
+					server.SetError("unavailable")
+				}
+				hc := NewHashCache(cache, time.Minute, 0, WithLatestOnly(latestOnly), WithMaxLocalBytes(1024))
+				var got []domain.FeatureFlag
+				require.Error(t, hc.Get(ctx, key, &got))
+			})
+		}
+	}
+}
+
 func TestHashCache_Get(t *testing.T) {
 	fooSegment := domain.Segment{Identifier: "foo"}
 

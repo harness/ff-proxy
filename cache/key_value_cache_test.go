@@ -107,6 +107,20 @@ func TestKeyValCache_GetSerialized(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrCacheNotFound)
 }
 
+func TestKeyValCache_GetSerializedErrors(t *testing.T) {
+	ctx := context.Background()
+	k, server := newHashCacheTestBackend(t)
+	require.NoError(t, k.Set(ctx, "testKey", "testValue"))
+
+	k.unmarshalFn = func([]byte, interface{}) error { return errors.New("unmarshal failed") }
+	_, err := k.GetSerialized(ctx, "testKey", new(string))
+	require.ErrorContains(t, err, "unmarshal failed")
+
+	server.SetError("unavailable")
+	_, err = k.GetSerialized(ctx, "testKey", new(string))
+	require.ErrorContains(t, err, "unavailable")
+}
+
 func TestKeyValCache_Delete(t *testing.T) {
 	ctx := context.Background()
 	k := setupTestKeyValCache()
