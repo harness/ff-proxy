@@ -60,12 +60,15 @@ var (
 	forwardTargets        bool
 
 	// Cache Config
-	offline       bool
-	configDir     string
-	redisAddress  string
-	redisPassword string
-	redisUsername string
-	redisDB       int
+	offline             bool
+	configDir           string
+	redisAddress        string
+	redisPassword       string
+	redisUsername       string
+	redisDB             int
+	hashCacheLatestOnly bool
+	hashCacheMaxEntries int
+	hashCacheMaxBytes   int64
 
 	// Redis Config Options
 	redisMaxRetries                  int
@@ -145,12 +148,15 @@ const (
 	forwardTargetsEnv        = "FORWARD_TARGETS"
 
 	// Cache Config
-	offlineEnv       = "OFFLINE"
-	configDirEnv     = "CONFIG_DIR"
-	redisAddrEnv     = "REDIS_ADDRESS"
-	redisPasswordEnv = "REDIS_PASSWORD"
-	redisUsernameEnv = "REDIS_USERNAME"
-	redisDBEnv       = "REDIS_DB"
+	offlineEnv             = "OFFLINE"
+	configDirEnv           = "CONFIG_DIR"
+	redisAddrEnv           = "REDIS_ADDRESS"
+	redisPasswordEnv       = "REDIS_PASSWORD"
+	redisUsernameEnv       = "REDIS_USERNAME"
+	redisDBEnv             = "REDIS_DB"
+	hashCacheLatestOnlyEnv = "HASH_CACHE_LATEST_ONLY"
+	hashCacheMaxEntriesEnv = "HASH_CACHE_MAX_ENTRIES"
+	hashCacheMaxBytesEnv   = "HASH_CACHE_MAX_BYTES"
 
 	// Redis Config
 	redisMaxRetriesEnv                  = "REDIS_MAX_RETRIES"
@@ -214,12 +220,15 @@ const (
 	forwardTargetsFlag        = "forward-targets"
 
 	// Cache Config
-	configDirFlag     = "config-dir"
-	offlineFlag       = "offline"
-	redisAddressFlag  = "redis-address"
-	redisPasswordFlag = "redis-password"
-	redisUsernameFlag = "redis-username"
-	redisDBFlag       = "redis-db"
+	configDirFlag           = "config-dir"
+	offlineFlag             = "offline"
+	redisAddressFlag        = "redis-address"
+	redisPasswordFlag       = "redis-password"
+	redisUsernameFlag       = "redis-username"
+	redisDBFlag             = "redis-db"
+	hashCacheLatestOnlyFlag = "hash-cache-latest-only"
+	hashCacheMaxEntriesFlag = "hash-cache-max-entries"
+	hashCacheMaxBytesFlag   = "hash-cache-max-bytes"
 
 	// Redis Configuration Options
 	redisMaxRetriesFlag                  = "redis-max-retries"
@@ -289,6 +298,9 @@ func init() {
 	flag.StringVar(&redisPassword, redisPasswordFlag, "", "Optional. Redis password")
 	flag.StringVar(&redisUsername, redisUsernameFlag, "", "Optional. Redis username")
 	flag.IntVar(&redisDB, redisDBFlag, 0, "Database to be selected after connecting to the server.")
+	flag.BoolVar(&hashCacheLatestOnly, hashCacheLatestOnlyFlag, false, "retain only the latest local snapshot per Redis collection key")
+	flag.IntVar(&hashCacheMaxEntries, hashCacheMaxEntriesFlag, 0, "soft ceiling on local HashCache key count (LRU eviction). Works with/without latest-only. 0 disables")
+	flag.Int64Var(&hashCacheMaxBytes, hashCacheMaxBytesFlag, 0, "soft ceiling on local HashCache payload bytes from Set marshal size (LRU). Only with hash-cache-latest-only. 0 disables")
 
 	// Redis Configuration Options
 	flag.IntVar(&redisMaxRetries, redisMaxRetriesFlag, 3, "Maximum number of retries before giving up. Default is 3 retries.")
@@ -348,6 +360,9 @@ func init() {
 		redisPasswordEnv:                redisPasswordFlag,
 		redisUsernameEnv:                redisUsernameFlag,
 		redisDBEnv:                      redisDBFlag,
+		hashCacheLatestOnlyEnv:          hashCacheLatestOnlyFlag,
+		hashCacheMaxEntriesEnv:          hashCacheMaxEntriesFlag,
+		hashCacheMaxBytesEnv:            hashCacheMaxBytesFlag,
 		redisPoolSizeEnv:                redisPoolSizeFlag,
 		metricPostDurationEnv:           metricPostDurationFlag,
 		heartbeatIntervalEnv:            heartbeatIntervalFlag,
@@ -476,6 +491,7 @@ func main() {
 		"port", port,
 		"redis-addr", redisAddress,
 		"redis-db", redisDB,
+		"hash-cache-latest-only", hashCacheLatestOnly,
 		"heartbeat-interval", fmt.Sprintf("%ds", heartbeatInterval),
 		"config-dir", configDir,
 		"tls-enabled", tlsEnabled,
@@ -486,10 +502,13 @@ func main() {
 		"metrics-service", metricService,
 		"prometheus-port", prometheusPort,
 		"and-rules", andRules,
+		"hash-cache-max-entries", hashCacheMaxEntries,
+		"hash-cache-max-bytes", hashCacheMaxBytes,
 	)
 
 	var redisClient redis.UniversalClient
 	var hashCache *cache.HashCache
+	var ssePayloadMetrics *cache.SSEPayloadMetrics
 
 	if redisAddress != "" && !generateOfflineConfig { //nolint:nestif
 		redisConfig := buildRedisConfig()
@@ -509,7 +528,19 @@ func main() {
 		mcMetrics := cache.NewMemoizeMetrics("proxy", promReg)
 		mcCache := cache.NewMemoizeCache(redisClient, 1*time.Minute, 2*time.Minute, mcMetrics)
 		sdkCache = cache.NewMetricsCache("redis", promReg, mcCache)
-		hashCache = cache.NewHashCache(cache.NewKeyValCache(redisClient), 10*time.Minute, 12*time.Minute)
+		hashCacheMetrics := cache.NewHashCacheMetrics(promReg)
+		ssePayloadMetrics = cache.NewSSEPayloadMetrics(promReg)
+		hashCache = cache.NewHashCache(
+			cache.NewKeyValCache(redisClient),
+			10*time.Minute,
+			12*time.Minute,
+			cache.WithLatestOnly(hashCacheLatestOnly),
+			cache.WithMaxLocalEntries(hashCacheMaxEntries),
+			cache.WithMaxLocalBytes(hashCacheMaxBytes),
+			cache.WithMetrics(hashCacheMetrics),
+			cache.WithSSEMetrics(ssePayloadMetrics),
+			cache.WithLogger(logger),
+		)
 
 		err = sdkCache.HealthCheck(ctx)
 		if err != nil {
@@ -690,7 +721,11 @@ func main() {
 		// 4. Forward events from the Saas SSE stream on to connected SDKs
 		retryQueue := cache.NewRetryQueue(logger, ctx)
 		retryForwarder := stream.NewForwarder(logger, pushpinStream, stream.NewForwarder(logger, redisStream, domain.NoOpMessageHandler{}, stream.WithStreamName(sseStreamTopic)))
-		cacheRefresher := cache.NewRefresher(logger, conf, clientSvc, inventoryRepo, authRepo, flagRepo, segmentRepo, retryQueue, cache.WithRetrySuccessHandler(retryForwarder))
+		cacheRefresher := cache.NewRefresher(
+			logger, conf, clientSvc, inventoryRepo, authRepo, flagRepo, segmentRepo, retryQueue,
+			cache.WithRetrySuccessHandler(retryForwarder),
+			cache.WithSSEPayloadMetrics(ssePayloadMetrics),
+		)
 		redisForwarder := stream.NewForwarder(logger, redisStream, cacheRefresher, stream.WithStreamName(sseStreamTopic))
 		messageHandler = stream.NewForwarder(logger, pushpinStream, redisForwarder)
 
