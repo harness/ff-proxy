@@ -16,7 +16,6 @@ type refreshFlight struct {
 	pending    domain.SSEMessage
 	done       chan struct{}
 	err        error
-	waiters    int
 	hasPending bool
 	finishOnce sync.Once
 }
@@ -25,9 +24,8 @@ type refreshFlight struct {
 // highest event version seen by the time the worker runs. Finished flights are
 // removed so the map contains only active work.
 type refreshCoalescer struct {
-	mu           sync.Mutex
-	flights      map[string]*refreshFlight
-	beforeFinish func() // test-only completion-boundary hook
+	mu      sync.Mutex
+	flights map[string]*refreshFlight
 }
 
 func newRefreshCoalescer() *refreshCoalescer {
@@ -43,7 +41,6 @@ func (c *refreshCoalescer) do(ctx context.Context, msg domain.SSEMessage, fn fun
 
 	c.mu.Lock()
 	if flight := c.flights[key]; flight != nil {
-		flight.waiters++
 		if msg.Version > flight.newest.Version {
 			flight.newest = msg
 			flight.pending = msg
@@ -57,7 +54,6 @@ func (c *refreshCoalescer) do(ctx context.Context, msg domain.SSEMessage, fn fun
 		newest:     msg,
 		pending:    msg,
 		done:       make(chan struct{}),
-		waiters:    1,
 		hasPending: true,
 	}
 	c.flights[key] = flight
@@ -77,12 +73,6 @@ func (c *refreshCoalescer) run(parent context.Context, key string, flight *refre
 
 	for {
 		c.mu.Lock()
-		if !flight.hasPending && c.beforeFinish != nil {
-			beforeFinish := c.beforeFinish
-			c.mu.Unlock()
-			beforeFinish()
-			c.mu.Lock()
-		}
 		if !flight.hasPending {
 			c.finishLocked(key, flight, nil)
 			c.mu.Unlock()
@@ -126,12 +116,6 @@ func (c *refreshCoalescer) finishLocked(key string, flight *refreshFlight, recov
 }
 
 func (c *refreshCoalescer) wait(ctx context.Context, flight *refreshFlight) error {
-	defer func() {
-		c.mu.Lock()
-		flight.waiters--
-		c.mu.Unlock()
-	}()
-
 	select {
 	case <-flight.done:
 		return c.result(flight)
