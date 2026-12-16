@@ -19,6 +19,10 @@ func TestLRULocalCacheMaxEntriesEvictsLRU(t *testing.T) {
 	require.Equal(t, 2, c.ItemCount())
 	_, ok = c.Get("b")
 	require.False(t, ok)
+	_, ok = c.Get("a")
+	require.True(t, ok)
+	_, ok = c.Get("c")
+	require.True(t, ok)
 }
 
 func TestLRULocalCacheMaxBytesEvictsUntilUnderBudget(t *testing.T) {
@@ -30,12 +34,19 @@ func TestLRULocalCacheMaxBytesEvictsUntilUnderBudget(t *testing.T) {
 	require.LessOrEqual(t, c.ItemCount(), 2)
 	_, ok := c.Get("k4")
 	require.True(t, ok)
+	_, ok = c.Get("k3")
+	require.True(t, ok)
+	_, ok = c.Get("k0")
+	require.False(t, ok, "oldest entries must be evicted")
 }
 
 func TestLRULocalCacheOversizedEntryNotCached(t *testing.T) {
 	c := newLRULocalCache(10, 50, time.Minute, 0, nil)
+	require.True(t, c.setRetained("big", make([]byte, 10), 0))
 	require.False(t, c.setRetained("big", make([]byte, 200), 0))
-	require.Equal(t, 0, c.ItemCount())
+	require.Equal(t, 0, c.ItemCount(), "oversized replacement must remove the old entry")
+	_, ok := c.Get("big")
+	require.False(t, ok)
 
 	require.True(t, c.setRetained("small", make([]byte, 10), 0))
 	require.Equal(t, 1, c.ItemCount())
@@ -72,6 +83,23 @@ func TestLRULocalCacheReplacementAndTrim(t *testing.T) {
 
 	require.LessOrEqual(t, c.Bytes(), int64(250))
 	require.Contains(t, evicted, "b")
+}
+
+func TestLRULocalCacheEvictionCallbackCanReenter(t *testing.T) {
+	var c *lruLocalCache
+	done := make(chan struct{})
+	c = newLRULocalCache(1, 0, time.Minute, 0, func(key string) {
+		_, _ = c.Get(key)
+		close(done)
+	})
+	c.Set("a", []byte("a"), 0)
+	c.Set("b", []byte("b"), 0)
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("eviction callback deadlocked while re-entering the cache")
+	}
 }
 
 func TestApproxValueBytes(t *testing.T) {

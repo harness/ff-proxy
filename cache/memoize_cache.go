@@ -95,6 +95,14 @@ func NewMemoizeCache(rc redis.UniversalClient, defaultExpiration, cleanupInterva
 	return mc
 }
 
+// Close stops local cache maintenance.
+func (m memoizeCache) Close() error {
+	if c, ok := m.localCache.(interface{ StopJanitor() }); ok {
+		c.StopJanitor()
+	}
+	return nil
+}
+
 func (m memoizeCache) makeMarshalFunc(ffCache internalCache) func(interface{}) ([]byte, error) {
 	return func(i interface{}) ([]byte, error) {
 		data, err := jsoniter.Marshal(i)
@@ -106,7 +114,7 @@ func (m memoizeCache) makeMarshalFunc(ffCache internalCache) func(interface{}) (
 		hasher := md5.New()
 		hasher.Write(data)
 		hash := hasher.Sum(nil)
-		setMemoizeCacheEntry(ffCache, string(hash), i, int64(len(data)))
+		ffCache.Set(string(hash), memoizeCacheEntry{value: i, size: int64(len(data))}, gocache.DefaultExpiration)
 		m.metrics.cacheMarshalInc()
 		return data, nil
 	}
@@ -120,7 +128,11 @@ func (m memoizeCache) makeUnmarshalFunc(ffCache internalCache) func([]byte, inte
 		hasher.Write(bytes)
 		hash := hasher.Sum(nil)
 		if resp, ok := ffCache.Get(string(hash)); ok {
-			resp = memoizeCacheValue(resp)
+			entry, ok := resp.(memoizeCacheEntry)
+			if !ok {
+				return fmt.Errorf("memoize cache entry has unexpected type %T", resp)
+			}
+			resp = entry.value
 			val := reflect.ValueOf(i)
 			if val.Kind() != reflect.Ptr {
 				m.metrics.cacheHitWithUnmarshalInc()
@@ -150,24 +162,9 @@ func (m memoizeCache) makeUnmarshalFunc(ffCache internalCache) func([]byte, inte
 
 		// Because we didn't find these bytes in our local cache.
 		// save them for next time.
-		setMemoizeCacheEntry(ffCache, string(hash), i, int64(len(bytes)))
+		ffCache.Set(string(hash), memoizeCacheEntry{value: i, size: int64(len(bytes))}, gocache.DefaultExpiration)
 		return nil
 	}
-}
-
-func setMemoizeCacheEntry(c internalCache, key string, value interface{}, size int64) {
-	if _, ok := c.(*lruLocalCache); ok {
-		c.Set(key, memoizeCacheEntry{value: value, size: size}, gocache.DefaultExpiration)
-		return
-	}
-	c.Set(key, value, gocache.DefaultExpiration)
-}
-
-func memoizeCacheValue(value interface{}) interface{} {
-	if entry, ok := value.(memoizeCacheEntry); ok {
-		return entry.value
-	}
-	return value
 }
 
 // MemoizeMetrics implements the memoizeMetrics interface

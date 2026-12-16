@@ -92,6 +92,14 @@ func NewMetricsCache(label string, reg prometheus.Registerer, next Cache) Metric
 	return c
 }
 
+// Close forwards shutdown to the decorated cache when supported.
+func (c MetricsCache) Close() error {
+	if closer, ok := c.next.(interface{ Close() error }); ok {
+		return closer.Close()
+	}
+	return nil
+}
+
 // Set makes MetricsCache implement the Cache interface. It calls the decorated cache's Set method and
 // uses a prometheus counter and histogram to track the number of calls and how long a Set operation takes.
 func (c MetricsCache) Set(ctx context.Context, key string, value interface{}) (err error) {

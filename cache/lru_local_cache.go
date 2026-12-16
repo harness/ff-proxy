@@ -68,20 +68,28 @@ func (c *lruLocalCache) StopJanitor() {
 
 func (c *lruLocalCache) DeleteExpired() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	now := time.Now()
+	evicted := make([]string, 0)
 	for key, exp := range c.ttls {
 		if now.After(exp) {
 			if node, ok := c.items[key]; ok {
-				c.removeLocked(node)
+				evicted = append(evicted, c.removeLocked(node))
 			}
 		}
 	}
+	c.mu.Unlock()
+	c.notify(evicted)
 }
 
 func (c *lruLocalCache) Get(key string) (interface{}, bool) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	evicted := ""
+	defer func() {
+		c.mu.Unlock()
+		if evicted != "" {
+			c.notify([]string{evicted})
+		}
+	}()
 
 	node, ok := c.items[key]
 	if !ok {
@@ -90,7 +98,7 @@ func (c *lruLocalCache) Get(key string) (interface{}, bool) {
 	ent := node.Value.(lruEntry)
 	exp, ok := c.ttls[key]
 	if !ok || time.Now().After(exp) {
-		c.removeLocked(node)
+		evicted = c.removeLocked(node)
 		return nil, false
 	}
 	c.lru.MoveToFront(node)
@@ -104,12 +112,17 @@ func (c *lruLocalCache) Set(key string, value interface{}, d time.Duration) {
 // setRetained stores value when it fits the configured caps.
 func (c *lruLocalCache) setRetained(key string, value interface{}, d time.Duration) bool {
 	size := approxValueBytes(value)
-	if c.maxBytes > 0 && size > c.maxBytes {
-		c.mu.Lock()
-		if node, ok := c.items[key]; ok {
-			c.removeLocked(node)
-		}
+	c.mu.Lock()
+	evicted := make([]string, 0)
+	defer func() {
 		c.mu.Unlock()
+		c.notify(evicted)
+	}()
+
+	if c.maxBytes > 0 && size > c.maxBytes {
+		if node, ok := c.items[key]; ok {
+			evicted = append(evicted, c.removeLocked(node))
+		}
 		return false
 	}
 
@@ -121,9 +134,6 @@ func (c *lruLocalCache) setRetained(key string, value interface{}, d time.Durati
 		ttl = time.Minute
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	if node, ok := c.items[key]; ok {
 		old := node.Value.(lruEntry)
 		c.bytes -= old.size
@@ -131,12 +141,12 @@ func (c *lruLocalCache) setRetained(key string, value interface{}, d time.Durati
 		c.bytes += size
 		c.lru.MoveToFront(node)
 		c.ttls[key] = time.Now().Add(ttl)
-		c.trimLocked()
+		evicted = append(evicted, c.trimLocked()...)
 		return true
 	}
 
 	for c.cannotFit(size) && c.lru.Len() > 0 {
-		c.removeLocked(c.lru.Back())
+		evicted = append(evicted, c.removeLocked(c.lru.Back()))
 	}
 	if c.cannotFit(size) {
 		return false
@@ -151,9 +161,13 @@ func (c *lruLocalCache) setRetained(key string, value interface{}, d time.Durati
 
 func (c *lruLocalCache) Delete(key string) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	evicted := ""
 	if node, ok := c.items[key]; ok {
-		c.removeLocked(node)
+		evicted = c.removeLocked(node)
+	}
+	c.mu.Unlock()
+	if evicted != "" {
+		c.notify([]string{evicted})
 	}
 }
 
@@ -179,16 +193,18 @@ func (c *lruLocalCache) cannotFit(incoming int64) bool {
 	return false
 }
 
-func (c *lruLocalCache) trimLocked() {
+func (c *lruLocalCache) trimLocked() []string {
+	evicted := make([]string, 0)
 	for c.maxEntries > 0 && c.lru.Len() > c.maxEntries {
-		c.removeLocked(c.lru.Back())
+		evicted = append(evicted, c.removeLocked(c.lru.Back()))
 	}
 	for c.maxBytes > 0 && c.bytes > c.maxBytes && c.lru.Len() > 0 {
-		c.removeLocked(c.lru.Back())
+		evicted = append(evicted, c.removeLocked(c.lru.Back()))
 	}
+	return evicted
 }
 
-func (c *lruLocalCache) removeLocked(node *list.Element) {
+func (c *lruLocalCache) removeLocked(node *list.Element) string {
 	ent := node.Value.(lruEntry)
 	c.lru.Remove(node)
 	delete(c.items, ent.key)
@@ -197,8 +213,15 @@ func (c *lruLocalCache) removeLocked(node *list.Element) {
 	if c.bytes < 0 {
 		c.bytes = 0
 	}
-	if c.onEvict != nil {
-		c.onEvict(ent.key)
+	return ent.key
+}
+
+func (c *lruLocalCache) notify(keys []string) {
+	if c.onEvict == nil {
+		return
+	}
+	for _, key := range keys {
+		c.onEvict(key)
 	}
 }
 

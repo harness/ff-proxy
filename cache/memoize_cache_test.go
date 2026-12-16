@@ -13,6 +13,7 @@ import (
 	gocache "github.com/patrickmn/go-cache"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type mockInternalCache struct {
@@ -180,6 +181,15 @@ func TestMemoizeCacheMarshalAndUnmarshalErrors(t *testing.T) {
 	var output map[string]string
 	err = c.makeUnmarshalFunc(&mockInternalCache{data: map[string]interface{}{}})([]byte("{"), &output)
 	assert.Error(t, err)
+
+	local := &mockInternalCache{data: map[string]interface{}{}}
+	encoded, marshalErr := c.makeMarshalFunc(local)(map[string]string{"hello": "world"})
+	assert.NoError(t, marshalErr)
+	for key := range local.data {
+		local.data[key] = "unexpected entry"
+	}
+	err = c.makeUnmarshalFunc(local)(encoded, &output)
+	assert.ErrorContains(t, err, "unexpected type")
 }
 
 func TestMemoizeCacheUnmarshalNonPointerDestination(t *testing.T) {
@@ -188,8 +198,10 @@ func TestMemoizeCacheUnmarshalNonPointerDestination(t *testing.T) {
 	local := &mockInternalCache{data: map[string]interface{}{}}
 	encoded, err := c.makeMarshalFunc(local)(map[string]string{"hello": "world"})
 	assert.NoError(t, err)
+	destination := map[string]string{"unchanged": "value"}
 
-	assert.NoError(t, c.makeUnmarshalFunc(local)(encoded, map[string]string{}))
+	assert.NoError(t, c.makeUnmarshalFunc(local)(encoded, destination))
+	assert.Equal(t, map[string]string{"unchanged": "value"}, destination)
 	assert.Equal(t, 1, metrics.localCacheUnmarshal)
 }
 
@@ -221,15 +233,29 @@ func TestMemoizeCacheMaxLocalBytes(t *testing.T) {
 }
 
 func TestMemoizeCacheCappedEntryRoundTrip(t *testing.T) {
-	c := NewMemoizeCache(nil, time.Minute, 0, nil, WithMaxLocalBytes(1024))
+	metrics := &mockMetrics{}
+	c := NewMemoizeCache(nil, time.Minute, 0, metrics, WithMaxLocalBytes(1024))
 	mc := c.(memoizeCache)
 	input := map[string]string{"hello": "world"}
 	encoded, err := mc.makeMarshalFunc(mc.localCache)(input)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	var output map[string]string
-	assert.NoError(t, mc.makeUnmarshalFunc(mc.localCache)(encoded, &output))
-	assert.Equal(t, input, output)
+	require.NoError(t, mc.makeUnmarshalFunc(mc.localCache)(encoded, &output))
+	require.Equal(t, input, output)
+	require.Equal(t, 1, metrics.localCacheHit, "round trip must use the cached entry")
+}
+
+func TestMemoizeCacheCloseStopsJanitor(t *testing.T) {
+	c := NewMemoizeCache(nil, 20*time.Millisecond, 5*time.Millisecond, nil, WithMaxLocalEntries(1))
+	mc := c.(memoizeCache)
+	wrapped := NewMetricsCache("close", prometheus.NewRegistry(), c)
+	require.NoError(t, wrapped.Close())
+
+	mc.localCache.Set("after-close", memoizeCacheEntry{value: "value", size: 1}, 0)
+	time.Sleep(40 * time.Millisecond)
+	require.Equal(t, 1, mc.localCache.(*lruLocalCache).ItemCount())
+	require.NoError(t, wrapped.Close(), "close must be idempotent")
 }
 
 func TestMemoizeCacheChurnBoundedMemory(t *testing.T) {

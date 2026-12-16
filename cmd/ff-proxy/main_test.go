@@ -18,12 +18,14 @@ func TestHashCacheLimitFlagsRegistered(t *testing.T) {
 
 func TestLoadFlagsFromEnv(t *testing.T) {
 	t.Setenv("FF_PROXY_TEST_LIMIT", "17")
+	t.Setenv("FF_PROXY_TEST_MISSING", "")
 	originalArgs := os.Args
 	t.Cleanup(func() { os.Args = originalArgs })
+	os.Args = []string{"ff-proxy.test"}
 
 	loadFlagsFromEnv(map[string]string{
 		"FF_PROXY_TEST_LIMIT":   "hash-cache-max-entries",
 		"FF_PROXY_TEST_MISSING": "hash-cache-max-bytes",
 	})
-	require.Contains(t, os.Args, "--hash-cache-max-entries=17")
+	require.Equal(t, []string{"ff-proxy.test", "--hash-cache-max-entries=17"}, os.Args)
 }

@@ -392,6 +392,13 @@ func main() {
 		logger.Info("initialising default memcache")
 		sdkCache = cache.NewMetricsCache("in_mem", promReg, cache.NewMemCache())
 	}
+	defer func() {
+		if closer, ok := sdkCache.(interface{ Close() error }); ok {
+			if err := closer.Close(); err != nil {
+				logger.Error("failed to close cache", "err", err)
+			}
+		}
+	}()
 
 	apiKeyHasher := hash.NewSha256()
 
