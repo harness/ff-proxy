@@ -3,6 +3,7 @@ package export
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -36,7 +37,7 @@ const (
 // OfflineConfig is a struct containing all the offline config to be exported for an environment
 type OfflineConfig struct {
 	EnvironmentID string
-	APIKeys       []string
+	APIKeys       []domain.AuthKey
 	Targets       []domain.Target
 	Features      []domain.FeatureFlag
 	Segments      []domain.Segment
@@ -89,6 +90,11 @@ func NewService(logger log.StructuredLogger, featureRepo repository.FeatureFlagR
 func (s Service) Persist(ctx context.Context) error {
 	configMap := map[string]OfflineConfig{}
 	for hashedKey, env := range s.authConfig {
+		keyType, err := s.authRepo.GetKeyType(ctx, domain.NewAuthAPIKey(string(hashedKey)))
+		if err != nil && !errors.Is(err, domain.ErrCacheNotFound) {
+			return fmt.Errorf("failed to get API key type for environment %s: %w", env, err)
+		}
+		authKey := domain.AuthKey{Key: hashedKey, Type: keyType}
 		// If we haven't got a config for the env yet lets initialise one and
 		// add it to the map
 		if _, ok := configMap[env]; !ok {
@@ -98,7 +104,7 @@ func (s Service) Persist(ctx context.Context) error {
 
 			config := OfflineConfig{
 				EnvironmentID: env,
-				APIKeys:       []string{string(hashedKey)},
+				APIKeys:       []domain.AuthKey{authKey},
 				Targets:       targets,
 				Features:      features,
 				Segments:      segments,
@@ -108,7 +114,7 @@ func (s Service) Persist(ctx context.Context) error {
 			continue
 		}
 		c := configMap[env]
-		c.APIKeys = append(c.APIKeys, string(hashedKey))
+		c.APIKeys = append(c.APIKeys, authKey)
 		configMap[env] = c
 	}
 

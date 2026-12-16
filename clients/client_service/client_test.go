@@ -235,6 +235,10 @@ func TestClientService_PageProxyConfig(t *testing.T) {
 	}
 
 	environmentsPageOne := []struct {
+		ApiKeyDetails *[]struct {
+			Key  string `json:"key"`
+			Type string `json:"type"`
+		} `json:"apiKeyDetails,omitempty"`
 		ApiKeys        *[]string                  `json:"apiKeys,omitempty"`
 		FeatureConfigs *[]clientgen.FeatureConfig `json:"featureConfigs,omitempty"`
 		Id             *string                    `json:"id,omitempty"`
@@ -263,6 +267,10 @@ func TestClientService_PageProxyConfig(t *testing.T) {
 	}
 
 	environmentsPageTwo := []struct {
+		ApiKeyDetails *[]struct {
+			Key  string `json:"key"`
+			Type string `json:"type"`
+		} `json:"apiKeyDetails,omitempty"`
 		ApiKeys        *[]string                  `json:"apiKeys,omitempty"`
 		FeatureConfigs *[]clientgen.FeatureConfig `json:"featureConfigs,omitempty"`
 		Id             *string                    `json:"id,omitempty"`
@@ -887,7 +895,6 @@ func TestClient_GetSegmentsByIdentifier(t *testing.T) {
 		})
 	}
 }
-
 
 // TestClient_GetSegmentByIdentifier_RequestsRulesV2 makes sure that segments fetched
 // individually (e.g. after a segment patch event) include servingRules, the same as

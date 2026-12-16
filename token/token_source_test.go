@@ -27,6 +27,7 @@ func TestTokenSource_GenerateToken(t *testing.T) {
 	authConfig := domain.AuthConfig{
 		APIKey:        domain.NewAuthAPIKey(hashedKey),
 		EnvironmentID: envID,
+		KeyType:       domain.APIKeyTypeServer,
 	}
 
 	authRepo := repository.NewAuthRepo(cache.NewMemCache())
@@ -76,6 +77,7 @@ func TestTokenSource_GenerateToken(t *testing.T) {
 				claims, ok := token.Claims.(*domain.Claims)
 				assert.True(t, ok)
 				assert.Equal(t, tc.expectedEnv, claims.Environment)
+				assert.Equal(t, domain.APIKeyTypeServer, claims.KeyType)
 				assert.Nil(t, claims.Valid())
 			} else {
 				assert.Equal(t, tc.expectedEnv, actual.Claims().Environment)

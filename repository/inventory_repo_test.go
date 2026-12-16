@@ -126,8 +126,8 @@ func TestInventoryRepo_Cleanup(t *testing.T) {
 			{
 				Environments: []domain.Environments{
 					{
-						ID:      uuid.MustParse("c22b78a0-4bbe-46dc-bc12-a0206c0d4ad7"),
-						APIKeys: []string{"123"},
+						ID:            uuid.MustParse("c22b78a0-4bbe-46dc-bc12-a0206c0d4ad7"),
+						APIKeyDetails: []domain.AuthKey{{Key: "123", Type: domain.APIKeyTypeServer}},
 						FeatureConfigs: []domain.FeatureFlag{
 							{
 								Feature: "flagOne",

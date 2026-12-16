@@ -14,6 +14,7 @@ import (
 
 type authRepo interface {
 	Get(context context.Context, key domain.AuthAPIKey) (string, bool, error)
+	GetKeyType(context context.Context, key domain.AuthAPIKey) (domain.APIKeyType, error)
 }
 
 type hasher interface {
@@ -50,11 +51,17 @@ func (a Source) GenerateToken(key string) (domain.Token, error) {
 		return domain.Token{}, fmt.Errorf("%w: key not found", err)
 	}
 
+	keyType, err := a.repo.GetKeyType(context.Background(), k)
+	if err != nil && !errors.Is(err, domain.ErrCacheNotFound) {
+		return domain.Token{}, fmt.Errorf("failed to get key type: %w", err)
+	}
+
 	t := time.Now()
 	c := domain.Claims{
 		APIKey:            string(k),
 		Environment:       env,
 		ClusterIdentifier: "1",
+		KeyType:           keyType,
 		RegisteredClaims: jwt.RegisteredClaims{
 			IssuedAt:  jwt.NewNumericDate(t),
 			NotBefore: jwt.NewNumericDate(t),

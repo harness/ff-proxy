@@ -48,6 +48,7 @@ type EnvironmentID string
 type AuthConfig struct {
 	APIKey        AuthAPIKey
 	EnvironmentID EnvironmentID
+	KeyType       APIKeyType
 }
 
 // MarshalBinary marshals an EnvironmentID to bytes. Currently it uses json marshaling

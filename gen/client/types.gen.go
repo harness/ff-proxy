@@ -187,6 +187,13 @@ type Prerequisite struct {
 // ProxyConfig defines model for ProxyConfig.
 type ProxyConfig struct {
 	Environments *[]struct {
+		// SDK API keys with their types. Consumers should treat types case-insensitively. The legacy apiKeys field remains for backward compatibility.
+		ApiKeyDetails *[]struct {
+			Key string `json:"key"`
+
+			// SDK key type, normally client or server.
+			Type string `json:"type"`
+		} `json:"apiKeyDetails,omitempty"`
 		ApiKeys        *[]string        `json:"apiKeys,omitempty"`
 		FeatureConfigs *[]FeatureConfig `json:"featureConfigs,omitempty"`
 		Id             *string          `json:"id,omitempty"`

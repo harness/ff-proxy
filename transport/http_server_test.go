@@ -2026,3 +2026,7 @@ type mockRepo struct {
 func (m mockRepo) Get(ctx context.Context, key domain.AuthAPIKey) (string, bool, error) {
 	return m.getFn(ctx, key)
 }
+
+func (m mockRepo) GetKeyType(_ context.Context, _ domain.AuthAPIKey) (domain.APIKeyType, error) {
+	return domain.APIKeyTypeServer, nil
+}

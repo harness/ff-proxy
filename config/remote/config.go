@@ -151,15 +151,18 @@ func (c *Config) Populate(ctx context.Context, authRepo domain.AuthRepo, flagRep
 					<-semaphore
 				}()
 				semaphore <- struct{}{}
-				authConfig := make([]domain.AuthConfig, 0, len(env.APIKeys))
-				apiKeys := make([]string, 0, len(env.APIKeys))
+				apiKeyDetails := env.EffectiveAPIKeys()
 
-				for _, apiKey := range env.APIKeys {
-					apiKeys = append(apiKeys, string(domain.NewAuthAPIKey(apiKey)))
+				authConfig := make([]domain.AuthConfig, 0, len(apiKeyDetails))
+				apiKeys := make([]string, 0, len(apiKeyDetails))
+
+				for _, apiKey := range apiKeyDetails {
+					apiKeys = append(apiKeys, string(domain.NewAuthAPIKey(string(apiKey.Key))))
 
 					authConfig = append(authConfig, domain.AuthConfig{
-						APIKey:        domain.NewAuthAPIKey(apiKey),
+						APIKey:        domain.NewAuthAPIKey(string(apiKey.Key)),
 						EnvironmentID: domain.EnvironmentID(env.ID.String()),
+						KeyType:       apiKey.Type,
 					})
 				}
 				err := populate(ctx, authRepo, flagRepo, segmentRepo, apiKeys, authConfig, env)

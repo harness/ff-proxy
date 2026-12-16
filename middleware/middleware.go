@@ -39,6 +39,7 @@ func ClaimsFromContext(c echo.Context) (*domain.Claims, bool) {
 // keyLookUp checks if the key exists in cache
 type keyLookUp interface {
 	Get(context context.Context, key domain.AuthAPIKey) (string, bool, error)
+	GetKeyType(context context.Context, key domain.AuthAPIKey) (domain.APIKeyType, error)
 }
 
 // NewEchoLoggingMiddleware returns a new echo middleware that logs requests and
@@ -85,6 +86,12 @@ func NewEchoAuthMiddleware(logger log.Logger, authRepo keyLookUp, secret []byte,
 			if err == nil {
 				metrics.currentSecretTokens.Inc()
 				if claims, ok := token.Claims.(*domain.Claims); ok && token.Valid && isKeyInCache(c.Request().Context(), logger, authRepo, claims) {
+					if err := resolveAPIKeyType(c.Request().Context(), authRepo, claims); err != nil {
+						return nil, err
+					}
+					if err := validateAPIKeyType(c, claims); err != nil {
+						return nil, err
+					}
 					c.Set(tokenClaims.String(), claims)
 					return nil, nil
 				}
@@ -96,6 +103,12 @@ func NewEchoAuthMiddleware(logger log.Logger, authRepo keyLookUp, secret []byte,
 				if token, err = validateToken(auth, legacySecret); err == nil {
 					metrics.legacySecretTokens.Inc()
 					if claims, ok := token.Claims.(*domain.Claims); ok && token.Valid && isKeyInCache(c.Request().Context(), logger, authRepo, claims) {
+						if err := resolveAPIKeyType(c.Request().Context(), authRepo, claims); err != nil {
+							return nil, err
+						}
+						if err := validateAPIKeyType(c, claims); err != nil {
+							return nil, err
+						}
 						c.Set(tokenClaims.String(), claims)
 						return nil, nil
 					}
@@ -271,6 +284,31 @@ func NewCorsMiddleware() echo.MiddlewareFunc {
 		AllowMethods: []string{http.MethodGet, http.MethodOptions, http.MethodPost},
 		AllowHeaders: []string{"*", "Authorization"},
 	})
+}
+
+func resolveAPIKeyType(ctx context.Context, repo keyLookUp, claims *domain.Claims) error {
+	if claims.KeyType != "" {
+		return nil
+	}
+	keyType, err := repo.GetKeyType(ctx, domain.AuthAPIKey(claims.APIKey))
+	if err != nil && !errors.Is(err, domain.ErrCacheNotFound) {
+		return err
+	}
+	claims.KeyType = keyType
+	return nil
+}
+
+func validateAPIKeyType(c echo.Context, claims *domain.Claims) error {
+	switch c.Path() {
+	case domain.FeatureConfigsRoute,
+		domain.FeatureConfigsIdentifierRoute,
+		domain.SegmentsRoute,
+		domain.SegmentsIdentifierRoute:
+		if claims.KeyType != domain.APIKeyTypeServer {
+			return errors.New("you cannot access resource")
+		}
+	}
+	return nil
 }
 
 func ValidateEnvironment(bypassAuth bool) echo.MiddlewareFunc {

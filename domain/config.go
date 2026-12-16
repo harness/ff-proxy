@@ -16,8 +16,21 @@ type ProxyConfig struct {
 type Environments struct {
 	ID             uuid.UUID     `json:"id"`
 	APIKeys        []string      `json:"apiKeys"`
+	APIKeyDetails  []AuthKey     `json:"apiKeyDetails"`
 	FeatureConfigs []FeatureFlag `json:"featureConfigs"`
 	Segments       []Segment     `json:"segments"`
+}
+
+// EffectiveAPIKeys returns typed key details when available, or untyped legacy keys otherwise.
+func (e Environments) EffectiveAPIKeys() []AuthKey {
+	if len(e.APIKeyDetails) > 0 {
+		return e.APIKeyDetails
+	}
+	keys := make([]AuthKey, 0, len(e.APIKeys))
+	for _, key := range e.APIKeys {
+		keys = append(keys, AuthKey{Key: AuthAPIKey(key)})
+	}
+	return keys
 }
 
 // ToProxyConfig is a helper for converting from the generated ProxyConfig type to our domain ProxyConfig type
@@ -34,8 +47,14 @@ func ToProxyConfig(c clientgen.ProxyConfig) ProxyConfig {
 			e.ID = uuid.MustParse(*env.Id)
 		}
 
-		if *env.ApiKeys != nil {
+		if env.ApiKeys != nil {
 			e.APIKeys = *env.ApiKeys
+		}
+		if env.ApiKeyDetails != nil {
+			e.APIKeyDetails = make([]AuthKey, 0, len(*env.ApiKeyDetails))
+			for _, key := range *env.ApiKeyDetails {
+				e.APIKeyDetails = append(e.APIKeyDetails, NewAuthKey(AuthAPIKey(key.Key), APIKeyType(key.Type)))
+			}
 		}
 
 		if *env.FeatureConfigs != nil {

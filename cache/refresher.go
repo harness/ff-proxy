@@ -205,7 +205,7 @@ func (s Refresher) handleProxyMessage(ctx context.Context, msg domain.SSEMessage
 			return err
 		}
 	case domain.EventAPIKeyAdded:
-		if err := s.handleAddAPIKeyEvent(ctx, msg.Environments[0], msg.APIKey); err != nil {
+		if err := s.handleAddAPIKeyEvent(ctx, msg.Environments[0], msg.APIKey, msg.APIKeyType); err != nil {
 			s.log.Error("failed to handle addApiKeyEvent", "err", err)
 			return err
 		}
@@ -349,18 +349,19 @@ func (s Refresher) getAssetsToBeDeletedForEnvironment(ctx context.Context, env s
 	// insert all APIKeys to the map.
 	for _, key := range apiKeys {
 		assetsToDelete[key] = ""
-
 	}
 	return assetsToDelete, nil
 }
 
 // handleAddApiKeyEvent adds apiKeys to the cache as well as update apikey list for environment.
-func (s Refresher) handleAddAPIKeyEvent(ctx context.Context, env, apiKey string) error {
+func (s Refresher) handleAddAPIKeyEvent(ctx context.Context, env, apiKey string, keyType domain.APIKeyType) error {
 	s.log.Debug("adding apikey entry for env", "environment", env)
 
+	typedKey := domain.NewAuthKey(domain.AuthAPIKey(apiKey), keyType)
 	authConfig := []domain.AuthConfig{{
-		APIKey:        domain.NewAuthAPIKey(apiKey),
+		APIKey:        domain.NewAuthAPIKey(string(typedKey.Key)),
 		EnvironmentID: domain.EnvironmentID(env),
+		KeyType:       typedKey.Type,
 	},
 	}
 	// set the key first
@@ -376,7 +377,8 @@ func (s Refresher) handleAddAPIKeyEvent(ctx context.Context, env, apiKey string)
 	return s.inventory.Patch(ctx, s.config.Key(), func(assets map[string]int64) (map[string]int64, error) {
 		apiKeyEntry := string(domain.NewAuthAPIKey(apiKey))
 		apiConfigsEntry := string(domain.NewAPIConfigsKey(env))
-		return s.addItems(assets, apiKeyEntry, apiConfigsEntry)
+		updated, err := s.addItems(assets, apiKeyEntry, apiConfigsEntry)
+		return updated, err
 	})
 
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"golang.org/x/exp/slices"
 
@@ -35,11 +36,25 @@ func (a AuthRepo) Add(ctx context.Context, values ...domain.AuthConfig) error {
 		if err := a.cache.Set(ctx, string(value.APIKey), &value.EnvironmentID); err != nil {
 			errs = append(errs, addError{string(value.APIKey), string(value.APIKey), err})
 		}
+		if value.KeyType != "" {
+			if err := a.cache.Set(ctx, domain.NewAuthTypeKey(value.APIKey), &value.KeyType); err != nil {
+				errs = append(errs, addError{string(value.APIKey), domain.NewAuthTypeKey(value.APIKey), err})
+			}
+		}
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("failed to add authConfig(s) to repo: %v", errs)
 	}
 	return nil
+}
+
+// GetKeyType gets the SDK type for the passed API key hash.
+func (a AuthRepo) GetKeyType(ctx context.Context, key domain.AuthAPIKey) (domain.APIKeyType, error) {
+	var keyType domain.APIKeyType
+	if err := a.cache.Get(ctx, domain.NewAuthTypeKey(key), &keyType); err != nil {
+		return "", err
+	}
+	return keyType, nil
 }
 
 // AddAPIConfigsForEnvironment adds/overrides the list of api keys on populate.
@@ -103,6 +118,11 @@ func (a AuthRepo) Remove(ctx context.Context, keys []string) error {
 	for _, k := range keys {
 		if err := a.cache.Delete(ctx, k); err != nil {
 			return err
+		}
+		if strings.HasPrefix(k, "auth-key-") {
+			if err := a.cache.Delete(ctx, domain.NewAuthTypeKey(domain.AuthAPIKey(k))); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

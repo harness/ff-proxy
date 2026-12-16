@@ -16,7 +16,7 @@ type configObject struct {
 	FeatureFlags []domain.FeatureFlag `json:"featureConfig"`
 	Targets      []domain.Target      `json:"targets"`
 	Segments     []domain.Segment     `json:"segments"`
-	Auth         []domain.AuthAPIKey  `json:"auth"`
+	Auth         []domain.AuthKey     `json:"auth"`
 }
 
 // Config is a type that can traverse a tree of files and decode
@@ -86,8 +86,9 @@ func (c Config) Populate(ctx context.Context, authRepo domain.AuthRepo, flagRepo
 
 		for _, key := range f.Auth {
 			authConfig = append(authConfig, domain.AuthConfig{
-				APIKey:        domain.NewAuthAPIKey(string(key)),
+				APIKey:        domain.NewAuthAPIKey(string(key.Key)),
 				EnvironmentID: domain.EnvironmentID(f.Environment),
+				KeyType:       key.Type,
 			})
 		}
 
@@ -159,7 +160,7 @@ func decodeConfigFiles(c map[string]configObject, fileSystem fs.FS) fs.WalkDirFu
 				FeatureFlags: []domain.FeatureFlag{},
 				Targets:      []domain.Target{},
 				Segments:     []domain.Segment{},
-				Auth:         []domain.AuthAPIKey{},
+				Auth:         []domain.AuthKey{},
 			}
 			return nil
 		}

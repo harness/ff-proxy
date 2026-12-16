@@ -128,7 +128,7 @@ func (i InventoryRepo) Cleanup(ctx context.Context, key string, config []domain.
 				<-semaphore
 			}()
 			semaphore <- struct{}{}
-			errChan <- i.cache.Delete(ctx, k)
+			errChan <- i.deleteAsset(ctx, k)
 		}(key)
 	}
 
@@ -191,6 +191,16 @@ func (i InventoryRepo) removeOldKeyData(ctx context.Context, key string) error {
 	return nil
 }
 
+func (i InventoryRepo) deleteAsset(ctx context.Context, key string) error {
+	if err := i.cache.Delete(ctx, key); err != nil {
+		return err
+	}
+	if strings.HasPrefix(key, "auth-key-") {
+		return i.cache.Delete(ctx, domain.NewAuthTypeKey(domain.AuthAPIKey(key)))
+	}
+	return nil
+}
+
 func (i InventoryRepo) removeAssets(ctx context.Context, assets map[string]int64) error {
 	var (
 		wg        = &sync.WaitGroup{}
@@ -207,7 +217,7 @@ func (i InventoryRepo) removeAssets(ctx context.Context, assets map[string]int64
 				<-semaphore
 			}()
 			semaphore <- struct{}{}
-			errChan <- i.cache.Delete(ctx, k)
+			errChan <- i.deleteAsset(ctx, k)
 		}(key)
 	}
 
@@ -265,11 +275,12 @@ func (i InventoryRepo) BuildAssetListFromConfig(config []domain.ProxyConfig) (ma
 	for _, cfg := range config {
 		for _, env := range cfg.Environments {
 			environment := env.ID.String()
-			if len(env.APIKeys) > 0 {
+			apiKeys := env.EffectiveAPIKeys()
+			if len(apiKeys) > 0 {
 				// APIKeys aren't versioned so we can hardcode their version to 0
 				inventory[string(domain.NewAPIConfigsKey(environment))] = 0
-				for _, apiKey := range env.APIKeys {
-					inventory[string(domain.NewAuthAPIKey(apiKey))] = 0
+				for _, apiKey := range apiKeys {
+					inventory[string(domain.NewAuthAPIKey(string(apiKey.Key)))] = 0
 				}
 			}
 			if len(env.FeatureConfigs) > 0 {

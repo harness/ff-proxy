@@ -4,13 +4,14 @@ import jsoniter "github.com/json-iterator/go"
 
 // SSEMessage is basic object for marshalling data from ff stream
 type SSEMessage struct {
-	Event        string   `json:"event"`
-	Domain       string   `json:"domain"`
-	Identifier   string   `json:"identifier"`
-	Version      int      `json:"version"`
-	Environment  string   `json:"environment"`
-	Environments []string `json:"environments,omitempty"`
-	APIKey       string   `json:"apiKey"`
+	Event        string     `json:"event"`
+	Domain       string     `json:"domain"`
+	Identifier   string     `json:"identifier"`
+	Version      int        `json:"version"`
+	Environment  string     `json:"environment"`
+	Environments []string   `json:"environments,omitempty"`
+	APIKey       string     `json:"apiKey"`
+	APIKeyType   APIKeyType `json:"apiKeyType,omitempty"`
 	// RawSize is the wire size of the SSE event payload before domain decoding.
 	// Not part of the SaaS schema; set by the stream parser for size telemetry.
 	RawSize int `json:"-"`
