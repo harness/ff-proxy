@@ -62,6 +62,34 @@ func (r *resumingSubscriber) Pub(ctx context.Context, channel string, msg interf
 	return nil
 }
 
+type malformedThenValidSubscriber struct {
+	calls   int
+	fromIDs chan string
+}
+
+func (m *malformedThenValidSubscriber) Close(channel string) error { return nil }
+
+func (m *malformedThenValidSubscriber) Sub(ctx context.Context, channel string, id string, fn domain.HandleMessageFn) error {
+	m.calls++
+	select {
+	case m.fromIDs <- id:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	if m.calls == 1 {
+		return fn("1-0", &sse.Event{Data: []byte(`not-json`)})
+	}
+	if err := fn("2-0", &sse.Event{Data: []byte(`{}`)}); err != nil {
+		return err
+	}
+	return io.EOF
+}
+
+func (m *malformedThenValidSubscriber) Pub(ctx context.Context, channel string, msg interface{}) error {
+	return nil
+}
+
 type mockMsgHandler struct {
 	msg chan struct{}
 }
@@ -215,6 +243,35 @@ func TestStream_Subscribe(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStream_Subscribe_AdvancesPastMalformedMessageOnReconnect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	subscriber := &malformedThenValidSubscriber{fromIDs: make(chan string)}
+	p := NewStream(
+		log.NewNoOpLogger(),
+		"foo",
+		subscriber,
+		&mockMsgHandler{msg: make(chan struct{}, 1)},
+		WithBackoff(backoff.NewConstantBackOff(1*time.Millisecond)),
+	)
+	p.Subscribe(ctx)
+
+	expected := []string{"", "1-0"}
+	actual := make([]string, 0, len(expected))
+	for len(actual) < len(expected) {
+		select {
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for subscriber to resubscribe")
+		case id := <-subscriber.fromIDs:
+			actual = append(actual, id)
+		}
+	}
+	cancel()
+
+	assert.Equal(t, expected, actual)
 }
 
 func TestStream_Subscribe_ResumesFromLastMessageIDAfterDisconnect(t *testing.T) {

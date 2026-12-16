@@ -102,12 +102,12 @@ func (s Stream) subscribe(ctx context.Context, msgID string) string {
 	}
 
 	err := s.stream.Sub(ctx, s.topic, msgID, func(id string, v interface{}) (err error) {
+		msgID = id
 		msg, err := parseMessage(v)
 		if err != nil {
 			return err
 		}
 
-		msgID = id
 		s.log.Info("sse event arrived",
 			"msg_id", id,
 			"sse_arrival_bytes", msg.RawSize,
