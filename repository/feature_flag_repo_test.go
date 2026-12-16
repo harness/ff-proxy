@@ -18,6 +18,26 @@ import (
 	"github.com/harness/ff-proxy/v2/domain"
 )
 
+type failingCache struct {
+	cache.Cache
+	setKey    string
+	deleteKey string
+}
+
+func (f failingCache) Set(ctx context.Context, key string, value interface{}) error {
+	if key == f.setKey {
+		return errors.New("set failed")
+	}
+	return f.Cache.Set(ctx, key, value)
+}
+
+func (f failingCache) Delete(ctx context.Context, key string) error {
+	if key == f.deleteKey {
+		return errors.New("delete failed")
+	}
+	return f.Cache.Delete(ctx, key)
+}
+
 func newRepositoryTestHashCache(t *testing.T) (cache.Cache, *miniredis.Miniredis) {
 	t.Helper()
 	server := miniredis.RunT(t)
@@ -57,6 +77,42 @@ func TestFeatureFlagRepoTargetedWrites(t *testing.T) {
 	require.Equal(t, before+5, server.CommandCount(), "one delete must write one collection body and hash, then read and delete the individual key and its hash")
 	_, err = repo.GetByIdentifier(ctx, "env", updated.Feature)
 	require.ErrorIs(t, err, domain.ErrCacheNotFound)
+}
+
+func TestFeatureFlagRepoTargetedWriteErrors(t *testing.T) {
+	ctx := context.Background()
+	flag := domain.FeatureFlag{Feature: "one"}
+	config := domain.FlagConfig{EnvironmentID: "env", FeatureConfigs: []domain.FeatureFlag{flag}}
+	collectionKey := string(domain.NewFeatureConfigsKey("env"))
+	individualKey := string(domain.NewFeatureConfigKey("env", "one"))
+	for _, tc := range []struct {
+		name      string
+		setKey    string
+		deleteKey string
+		apply     func(repo FeatureFlagRepo) error
+	}{
+		{name: "bulk collection set", setKey: collectionKey, apply: func(repo FeatureFlagRepo) error {
+			return repo.Add(ctx, config)
+		}},
+		{name: "patch collection set", setKey: collectionKey, apply: func(repo FeatureFlagRepo) error {
+			return repo.ApplyFeaturePatch(ctx, config, flag)
+		}},
+		{name: "patch individual set", setKey: individualKey, apply: func(repo FeatureFlagRepo) error {
+			return repo.ApplyFeaturePatch(ctx, config, flag)
+		}},
+		{name: "delete collection set", setKey: collectionKey, apply: func(repo FeatureFlagRepo) error {
+			return repo.ApplyFeatureDelete(ctx, config, flag.Feature)
+		}},
+		{name: "delete individual", deleteKey: individualKey, apply: func(repo FeatureFlagRepo) error {
+			return repo.ApplyFeatureDelete(ctx, config, flag.Feature)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, _ := newRepositoryTestHashCache(t)
+			repo := NewFeatureFlagRepo(failingCache{Cache: backend, setKey: tc.setKey, deleteKey: tc.deleteKey})
+			require.Error(t, tc.apply(repo))
+		})
+	}
 }
 
 var (

@@ -49,6 +49,42 @@ func TestSegmentRepoTargetedWrites(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrCacheNotFound)
 }
 
+func TestSegmentRepoTargetedWriteErrors(t *testing.T) {
+	ctx := context.Background()
+	segment := domain.Segment{Identifier: "one"}
+	config := domain.SegmentConfig{EnvironmentID: "env", Segments: []domain.Segment{segment}}
+	collectionKey := string(domain.NewSegmentsKey("env"))
+	individualKey := string(domain.NewSegmentKey("env", "one"))
+	for _, tc := range []struct {
+		name      string
+		setKey    string
+		deleteKey string
+		apply     func(repo SegmentRepo) error
+	}{
+		{name: "bulk collection set", setKey: collectionKey, apply: func(repo SegmentRepo) error {
+			return repo.Add(ctx, config)
+		}},
+		{name: "patch collection set", setKey: collectionKey, apply: func(repo SegmentRepo) error {
+			return repo.ApplySegmentPatch(ctx, config, segment)
+		}},
+		{name: "patch individual set", setKey: individualKey, apply: func(repo SegmentRepo) error {
+			return repo.ApplySegmentPatch(ctx, config, segment)
+		}},
+		{name: "delete collection set", setKey: collectionKey, apply: func(repo SegmentRepo) error {
+			return repo.ApplySegmentDelete(ctx, config, segment.Identifier)
+		}},
+		{name: "delete individual", deleteKey: individualKey, apply: func(repo SegmentRepo) error {
+			return repo.ApplySegmentDelete(ctx, config, segment.Identifier)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, _ := newRepositoryTestHashCache(t)
+			repo := NewSegmentRepo(failingCache{Cache: backend, setKey: tc.setKey, deleteKey: tc.deleteKey})
+			require.Error(t, tc.apply(repo))
+		})
+	}
+}
+
 var (
 	segmentFoo = domain.Segment{
 		CreatedAt:   int64Ptr(123),

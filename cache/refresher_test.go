@@ -695,6 +695,36 @@ func TestRefresherUsesTargetedWrites(t *testing.T) {
 	}
 }
 
+func TestRefresherLastRecordDeleteErrors(t *testing.T) {
+	for _, domainName := range []string{domain.MsgDomainFeature, domain.MsgDomainSegment} {
+		t.Run(domainName, func(t *testing.T) {
+			flagRemoves := 0
+			flagRepo := mockFlagRepo{
+				removeFn: func(ctx context.Context, id string) error {
+					flagRemoves++
+					if domainName == domain.MsgDomainSegment || flagRemoves > 1 {
+						return errors.New("remove failed")
+					}
+					return nil
+				},
+				getFeatureConfigForEnvironmentFn: func(ctx context.Context, envID string) ([]domain.FeatureFlag, bool) {
+					return []domain.FeatureFlag{{Feature: "changed"}}, true
+				},
+			}
+			segmentRepo := mockSegmentRepo{
+				removeFn: func(ctx context.Context, id string) error { return nil },
+				getSegmentsForEnvironmentFn: func(ctx context.Context, envID string) ([]domain.Segment, bool) {
+					return []domain.Segment{{Identifier: "changed"}}, true
+				},
+			}
+			r := NewRefresher(log.NewNoOpLogger(), mockConfig{}, mockClientService{}, mockInventoryRepo{}, mockAuthRepo{}, flagRepo, segmentRepo, nil)
+			require.Error(t, r.HandleMessage(context.Background(), domain.SSEMessage{
+				Domain: domainName, Event: domain.EventDelete, Environment: "env", Identifier: "changed",
+			}))
+		})
+	}
+}
+
 type mockConfig struct {
 	fetchAndPopulate func(ctx context.Context, inventoryRepo domain.InventoryRepo, authRepo domain.AuthRepo, flagRepo domain.FlagRepo, segmentRepo domain.SegmentRepo) error
 
