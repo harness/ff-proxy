@@ -120,8 +120,18 @@ func (c *Config) FetchAndPopulate(ctx context.Context, inventory domain.Inventor
 	c.proxyConfig = proxyConfig
 	populateErr := c.Populate(ctx, authRepo, flagRepo, segmentRepo)
 
-	// Notify SDKs only after the cache is populated so they don't re-fetch the old config.
-	// Notifications are still sent if populating fails so delete events from Cleanup aren't lost.
+	// Notify SDKs only after all population workers finish so they don't re-fetch old config.
+	// Cleanup has already applied deletes, so retain delete notifications on failure.
+	// Create and patch notifications require their corresponding cache writes to succeed.
+	if populateErr != nil {
+		deleteNotifications := make([]domain.SSEMessage, 0, len(notificationsToSend))
+		for _, notification := range notificationsToSend {
+			if notification.Event == domain.EventDelete {
+				deleteNotifications = append(deleteNotifications, notification)
+			}
+		}
+		notificationsToSend = deleteNotifications
+	}
 	notifyErr := c.notifySDKs(ctx, notificationsToSend)
 
 	return errors.Join(populateErr, notifyErr)
@@ -176,12 +186,13 @@ func (c *Config) Populate(ctx context.Context, authRepo domain.AuthRepo, flagRep
 		close(semaphore)
 	}()
 
+	var errs []error
 	for e := range errchan {
 		if e != nil {
-			return e
+			errs = append(errs, e)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // func extracted to satisfy lint complexity metrics.

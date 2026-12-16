@@ -581,21 +581,31 @@ func TestConfig_FetchAndPopulate_NotifiesSDKsAfterPopulate(t *testing.T) {
 			},
 		},
 	}
-	notification := domain.SSEMessage{
+	patchNotification := domain.SSEMessage{
 		Event:       domain.EventPatch,
 		Domain:      domain.MsgDomainFeature,
 		Identifier:  "Foo",
+		Environment: "2fd10ce3-7ed6-466f-a768-e4df08f566b0",
+	}
+	deleteNotification := domain.SSEMessage{
+		Event:       domain.EventDelete,
+		Domain:      domain.MsgDomainFeature,
+		Identifier:  "Old",
 		Environment: "2fd10ce3-7ed6-466f-a768-e4df08f566b0",
 	}
 
 	testCases := map[string]struct {
 		flagRepoErr error
 		shouldErr   bool
+		expected    []interface{}
 	}{
-		"Given the cache is populated successfully": {},
+		"Given the cache is populated successfully": {
+			expected: []interface{}{patchNotification, deleteNotification},
+		},
 		"Given populating the cache fails": {
 			flagRepoErr: errors.New("an error"),
 			shouldErr:   true,
+			expected:    []interface{}{deleteNotification},
 		},
 	}
 
@@ -609,7 +619,7 @@ func TestConfig_FetchAndPopulate_NotifiesSDKsAfterPopulate(t *testing.T) {
 			}
 			inventoryRepo := mockInventoryRepo{
 				cleanupFn: func(ctx context.Context, key string, config []domain.ProxyConfig) ([]domain.SSEMessage, error) {
-					return []domain.SSEMessage{notification}, nil
+					return []domain.SSEMessage{patchNotification, deleteNotification}, nil
 				},
 			}
 			clientService := mockClientService{
@@ -640,8 +650,81 @@ func TestConfig_FetchAndPopulate_NotifiesSDKsAfterPopulate(t *testing.T) {
 				assert.Equal(t, 1, flagsCachedAtPublish, "SDKs should be notified after the flag cache is populated")
 			}
 
-			assert.Equal(t, []interface{}{notification}, published)
+			assert.Equal(t, tc.expected, published)
 		})
+	}
+}
+
+func TestConfig_FetchAndPopulate_WaitsForAllWorkersBeforeDeleteNotifications(t *testing.T) {
+	failedEnvID := uuid.MustParse("2fd10ce3-7ed6-466f-a768-e4df08f566b0")
+	blockedEnvID := uuid.MustParse("3fd10ce3-7ed6-466f-a768-e4df08f566b0")
+	proxyConfig := []domain.ProxyConfig{{
+		Environments: []domain.Environments{
+			{ID: failedEnvID, FeatureConfigs: []domain.FeatureFlag{{Feature: "Fail"}}},
+			{ID: blockedEnvID, FeatureConfigs: []domain.FeatureFlag{{Feature: "Blocked"}}},
+		},
+	}}
+	deleteNotification := domain.SSEMessage{Event: domain.EventDelete, Domain: domain.MsgDomainFeature, Identifier: "Old"}
+	patchNotification := domain.SSEMessage{Event: domain.EventPatch, Domain: domain.MsgDomainFeature, Identifier: "Fail"}
+
+	firstFailed := make(chan struct{})
+	secondStarted := make(chan struct{})
+	releaseSecond := make(chan struct{})
+	flagRepo := &mockFlagRepo{addFn: func(ctx context.Context, config ...domain.FlagConfig) error {
+		switch config[0].EnvironmentID {
+		case failedEnvID.String():
+			close(firstFailed)
+			return errors.New("population failed")
+		case blockedEnvID.String():
+			close(secondStarted)
+			<-releaseSecond
+		}
+		return nil
+	}}
+	inventoryRepo := mockInventoryRepo{cleanupFn: func(ctx context.Context, key string, config []domain.ProxyConfig) ([]domain.SSEMessage, error) {
+		return []domain.SSEMessage{deleteNotification, patchNotification}, nil
+	}}
+	clientService := mockClientService{
+		authProxyKey: func() (domain.AuthenticateProxyKeyResponse, error) {
+			return domain.AuthenticateProxyKeyResponse{}, nil
+		},
+		pageProxyConfig: func() ([]domain.ProxyConfig, error) {
+			return proxyConfig, nil
+		},
+	}
+	published := make(chan interface{}, 2)
+	subscriber := &mockSubscriber{pub: func(msg interface{}) {
+		published <- msg
+	}}
+	p := stream.NewStream(log.NewNoOpLogger(), "foo", subscriber, &mockMsgHandler{})
+	c := NewConfig("123", clientService, p)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- c.FetchAndPopulate(context.Background(), inventoryRepo, &mockAuthRepo{}, flagRepo, &mockSegmentRepo{})
+	}()
+
+	<-firstFailed
+	<-secondStarted
+	select {
+	case msg := <-published:
+		t.Fatalf("published notification while another population worker was blocked: %v", msg)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(releaseSecond)
+	select {
+	case err := <-done:
+		assert.Error(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("FetchAndPopulate did not finish after releasing the population worker")
+	}
+
+	assert.Equal(t, deleteNotification, <-published)
+	select {
+	case msg := <-published:
+		t.Fatalf("published create/patch notification after population failed: %v", msg)
+	default:
 	}
 }
 
