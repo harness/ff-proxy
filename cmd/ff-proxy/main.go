@@ -420,6 +420,14 @@ func parseFlags() {
 }
 
 //nolint:gocognit,cyclop,maintidx,gocyclo
+func hashCacheDurations(ttlMinutes int) (time.Duration, time.Duration) {
+	ttl := time.Duration(ttlMinutes) * time.Minute
+	if ttl <= 0 {
+		ttl = 10 * time.Minute
+	}
+	return ttl, ttl + 2*time.Minute
+}
+
 func main() {
 	parseFlags()
 
@@ -536,11 +544,7 @@ func main() {
 		sdkCache = cache.NewMetricsCache("redis", promReg, mcCache)
 		hashCacheMetrics := cache.NewHashCacheMetrics(promReg)
 		ssePayloadMetrics = cache.NewSSEPayloadMetrics(promReg)
-		hashCacheTTL := time.Duration(hashCacheTTLMinutes) * time.Minute
-		if hashCacheTTL <= 0 {
-			hashCacheTTL = 10 * time.Minute
-		}
-		hashCacheCleanup := hashCacheTTL + 2*time.Minute
+		hashCacheTTL, hashCacheCleanup := hashCacheDurations(hashCacheTTLMinutes)
 		hashCache = cache.NewHashCache(
 			cache.NewKeyValCache(redisClient),
 			hashCacheTTL,

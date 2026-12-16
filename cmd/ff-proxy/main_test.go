@@ -4,7 +4,31 @@ import (
 	"flag"
 	"os"
 	"testing"
+	"time"
 )
+
+func TestHashCacheDurations(t *testing.T) {
+	testCases := []struct {
+		name        string
+		ttlMinutes  int
+		wantTTL     time.Duration
+		wantCleanup time.Duration
+	}{
+		{name: "default", ttlMinutes: 10, wantTTL: 10 * time.Minute, wantCleanup: 12 * time.Minute},
+		{name: "custom", ttlMinutes: 5, wantTTL: 5 * time.Minute, wantCleanup: 7 * time.Minute},
+		{name: "zero uses default", ttlMinutes: 0, wantTTL: 10 * time.Minute, wantCleanup: 12 * time.Minute},
+		{name: "negative uses default", ttlMinutes: -1, wantTTL: 10 * time.Minute, wantCleanup: 12 * time.Minute},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ttl, cleanup := hashCacheDurations(tc.ttlMinutes)
+			if ttl != tc.wantTTL || cleanup != tc.wantCleanup {
+				t.Fatalf("hashCacheDurations(%d) = (%s, %s), want (%s, %s)", tc.ttlMinutes, ttl, cleanup, tc.wantTTL, tc.wantCleanup)
+			}
+		})
+	}
+}
 
 func TestParseFlagsProxyKey(t *testing.T) {
 	testCases := []struct {
