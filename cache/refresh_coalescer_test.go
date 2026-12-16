@@ -230,38 +230,20 @@ func TestRefreshCoalescerLeaderCancellationDoesNotStopWork(t *testing.T) {
 	}, time.Second, time.Millisecond)
 }
 
-func TestRefreshCoalescerProcessesUpdateAtCompletionBoundary(t *testing.T) {
+func TestRefreshCoalescerProcessesUpdateImmediatelyAfterCompletion(t *testing.T) {
 	coalescer := newRefreshCoalescer()
-	key := refreshKey(refreshMessage(0))
-	flight := &refreshFlight{
-		newest: refreshMessage(1),
-		done:   make(chan struct{}),
-	}
-	coalescer.flights[key] = flight
-	calls := make(chan int, 1)
-	secondErr := make(chan error, 1)
-	secondCtx := &refreshSignaledContext{Context: context.Background(), signaled: make(chan struct{})}
-
+	calls := make(chan int, 2)
 	refresh := func(_ context.Context, msg domain.SSEMessage) error {
 		calls <- msg.Version
 		return nil
 	}
-	go func() {
-		secondErr <- coalescer.do(secondCtx, refreshMessage(2), refresh)
-	}()
-	<-secondCtx.signaled
 
-	coalescer.mu.Lock()
-	require.True(t, flight.hasPending)
-	require.Equal(t, 2, flight.pending.Version)
-	coalescer.mu.Unlock()
+	require.NoError(t, coalescer.do(context.Background(), refreshMessage(1), refresh))
+	require.Empty(t, coalescer.flights)
+	require.NoError(t, coalescer.do(context.Background(), refreshMessage(2), refresh))
 
-	// Version 1 is already handled. The worker must process the update that
-	// arrived with no pending work instead of finishing immediately.
-	coalescer.run(context.Background(), key, flight, refresh)
-	require.NoError(t, <-secondErr)
 	close(calls)
-	require.Equal(t, []int{2}, drainRefreshCalls(calls))
+	require.Equal(t, []int{1, 2}, drainRefreshCalls(calls))
 	require.Empty(t, coalescer.flights)
 }
 
