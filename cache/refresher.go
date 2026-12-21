@@ -118,23 +118,29 @@ func (s Refresher) handleFeatureMessage(ctx context.Context, msg domain.SSEMessa
 		}
 	case domain.EventPatch, domain.EventCreate:
 		if err := s.handleFetchFeatureEvent(ctx, msg); err != nil {
-			if s.retryQueue != nil && isRetryableError(err) {
-				s.log.Warn("feature fetch failed with retryable error, enqueuing for retry", "environment", msg.Environment, "identifier", msg.Identifier, "err", err)
-				s.retryQueue.Enqueue(domain.MsgDomainFeature, msg.Environment, msg.Identifier, func(ctx context.Context) error {
-					if err := s.handleFetchFeatureEvent(ctx, msg); err != nil {
-						return err
-					}
-					return s.retrySucceeded(ctx, msg)
-				})
-				return nil
-			}
-			s.log.Error("failed to handle feature update event", "err", err)
-			return err
+			return s.handleFeatureRefreshFailure(msg, err)
 		}
 	default:
 		return fmt.Errorf("%w %q for FeatureMessage", ErrUnexpectedEventType, msg.Event)
 	}
 	return nil
+}
+
+// handleFeatureRefreshFailure decides what to do with a PATCH/CREATE feature event whose cache refresh failed. Retryable
+// failures are put on the retry queue and treated as handled, anything else is returned to the caller.
+func (s Refresher) handleFeatureRefreshFailure(msg domain.SSEMessage, err error) error {
+	if s.retryQueue != nil && isRetryableError(err) {
+		s.log.Warn("feature fetch failed with retryable error, enqueuing for retry", "environment", msg.Environment, "identifier", msg.Identifier, "err", err)
+		s.retryQueue.Enqueue(domain.MsgDomainFeature, msg.Environment, msg.Identifier, func(ctx context.Context) error {
+			if err := s.handleFetchFeatureEvent(ctx, msg); err != nil {
+				return err
+			}
+			return s.retrySucceeded(ctx, msg)
+		})
+		return nil
+	}
+	s.log.Error("failed to handle feature update event", "err", err)
+	return err
 }
 
 func (s Refresher) handleSegmentMessage(ctx context.Context, msg domain.SSEMessage) error {
@@ -146,23 +152,28 @@ func (s Refresher) handleSegmentMessage(ctx context.Context, msg domain.SSEMessa
 		}
 	case domain.EventPatch, domain.EventCreate:
 		if err := s.handleFetchSegmentEvent(ctx, msg); err != nil {
-			if s.retryQueue != nil && isRetryableError(err) {
-				s.log.Warn("segment fetch failed with retryable error, enqueuing for retry", "environment", msg.Environment, "identifier", msg.Identifier, "err", err)
-				s.retryQueue.Enqueue(domain.MsgDomainSegment, msg.Environment, msg.Identifier, func(ctx context.Context) error {
-					if err := s.handleFetchSegmentEvent(ctx, msg); err != nil {
-						return err
-					}
-					return s.retrySucceeded(ctx, msg)
-				})
-				return nil
-			}
-			s.log.Error("failed to handle segment update event", "err", err)
-			return err
+			return s.handleSegmentRefreshFailure(msg, err)
 		}
 	default:
 		return fmt.Errorf("%w %q for SegmentMessage", ErrUnexpectedEventType, msg.Event)
 	}
 	return nil
+}
+
+// handleSegmentRefreshFailure is the segment equivalent of handleFeatureRefreshFailure.
+func (s Refresher) handleSegmentRefreshFailure(msg domain.SSEMessage, err error) error {
+	if s.retryQueue != nil && isRetryableError(err) {
+		s.log.Warn("segment fetch failed with retryable error, enqueuing for retry", "environment", msg.Environment, "identifier", msg.Identifier, "err", err)
+		s.retryQueue.Enqueue(domain.MsgDomainSegment, msg.Environment, msg.Identifier, func(ctx context.Context) error {
+			if err := s.handleFetchSegmentEvent(ctx, msg); err != nil {
+				return err
+			}
+			return s.retrySucceeded(ctx, msg)
+		})
+		return nil
+	}
+	s.log.Error("failed to handle segment update event", "err", err)
+	return err
 }
 
 func (s Refresher) retrySucceeded(ctx context.Context, msg domain.SSEMessage) error {
@@ -420,7 +431,16 @@ func (s Refresher) handleRemoveAPIKeyEvent(ctx context.Context, env, apiKey stri
 // 3. Update the featureConfigs record in the cache.
 // 4. Update the inventory record for the featureConfig.
 func (s Refresher) handleFetchFeatureEvent(ctx context.Context, msg domain.SSEMessage) error {
-	env, identifier := msg.Environment, msg.Identifier
+	updated, err := s.fetchFeature(ctx, msg.Environment, msg.Identifier)
+	if err != nil {
+		return err
+	}
+	return s.applyFeatures(ctx, msg, []domain.FeatureFlag{updated})
+}
+
+// fetchFeature fetches the latest version of a single feature config from Harness Saas. If the first attempt fails it
+// refreshes the auth token and tries once more.
+func (s Refresher) fetchFeature(ctx context.Context, env, identifier string) (domain.FeatureFlag, error) {
 	s.log.Debug("updating featureConfig entry", "environment", env, "identifier", identifier)
 
 	// Make a request to Harness Saas to fetch the updated featureConfig
@@ -436,7 +456,7 @@ func (s Refresher) handleFetchFeatureEvent(ctx context.Context, msg domain.SSEMe
 		s.log.Warn("failed to fetch feature config, refreshing auth token and retrying", "environment", env, "identifier", identifier, "err", err)
 		authToken, refreshErr := s.config.RefreshToken()
 		if refreshErr != nil {
-			return fmt.Errorf("failed to refresh auth token: %s", refreshErr)
+			return domain.FeatureFlag{}, fmt.Errorf("failed to refresh auth token: %s", refreshErr)
 		}
 
 		fetchCtx, cancel := context.WithTimeout(ctx, s.fetchTimeout)
@@ -448,10 +468,17 @@ func (s Refresher) handleFetchFeatureEvent(ctx context.Context, msg domain.SSEMe
 		})
 		cancel()
 		if err != nil {
-			return err
+			return domain.FeatureFlag{}, err
 		}
 	}
-	updatedFlagConfig := domain.FeatureFlag(fc)
+	return domain.FeatureFlag(fc), nil
+}
+
+// applyFeatures writes one or more updated feature configs, all belonging to msg.Environment, to the cache. The
+// environment's feature config collection is read once, every updated flag is swapped in and the collection is
+// written back once, no matter how many flags changed. msg is only used for metrics.
+func (s Refresher) applyFeatures(ctx context.Context, msg domain.SSEMessage, updated []domain.FeatureFlag) error {
+	env := msg.Environment
 
 	// Retrieve the currently cached flag config values.
 	featureConfigs, ok := s.flagRepo.GetFeatureConfigForEnvironment(ctx, env)
@@ -459,8 +486,10 @@ func (s Refresher) handleFetchFeatureEvent(ctx context.Context, msg domain.SSEMe
 		return fmt.Errorf("failed to get featureConfig for environment %s", env)
 	}
 
-	// Iterate over the cached flag config values and update the record that has changed
-	replaceFeatureConfig(updatedFlagConfig, &featureConfigs)
+	// Iterate over the cached flag config values and update the records that have changed
+	for _, f := range updated {
+		replaceFeatureConfig(f, &featureConfigs)
+	}
 
 	// HashCache.Set reuses its existing marshal for collection/growth metrics via context.
 	ctx = ContextWithSSERefresh(ctx, msg, "feature-configs")
@@ -566,7 +595,16 @@ func (s Refresher) updateFeatureConfigsEntry(ctx context.Context, env string, id
 // 3. Update the segments record in the cache.
 // 4. Update the inventory record for the segment.
 func (s Refresher) handleFetchSegmentEvent(ctx context.Context, msg domain.SSEMessage) error {
-	env, identifier := msg.Environment, msg.Identifier
+	updated, err := s.fetchSegment(ctx, msg.Environment, msg.Identifier)
+	if err != nil {
+		return err
+	}
+	return s.applySegments(ctx, msg, []domain.Segment{updated})
+}
+
+// fetchSegment fetches the latest version of a single segment from Harness Saas. If the first attempt fails it
+// refreshes the auth token and tries once more.
+func (s Refresher) fetchSegment(ctx context.Context, env, identifier string) (domain.Segment, error) {
 	s.log.Debug("updating segment entry", "environment", env, "identifier", identifier)
 
 	fetchCtx, cancel := context.WithTimeout(ctx, s.fetchTimeout)
@@ -581,7 +619,7 @@ func (s Refresher) handleFetchSegmentEvent(ctx context.Context, msg domain.SSEMe
 		s.log.Warn("failed to fetch segment config, refreshing auth token and retrying", "environment", env, "identifier", identifier, "err", err)
 		authToken, refreshErr := s.config.RefreshToken()
 		if refreshErr != nil {
-			return fmt.Errorf("failed to refresh auth token: %s", refreshErr)
+			return domain.Segment{}, fmt.Errorf("failed to refresh auth token: %s", refreshErr)
 		}
 
 		fetchCtx, cancel := context.WithTimeout(ctx, s.fetchTimeout)
@@ -593,16 +631,24 @@ func (s Refresher) handleFetchSegmentEvent(ctx context.Context, msg domain.SSEMe
 		})
 		cancel()
 		if err != nil {
-			return fmt.Errorf("failed to get segment by identifier: %w", err)
+			return domain.Segment{}, fmt.Errorf("failed to get segment by identifier: %w", err)
 		}
 	}
-	updatedSegment := domain.Segment(sc)
+	return domain.Segment(sc), nil
+}
+
+// applySegments is the segment equivalent of applyFeatures. The environment's segment collection is read and written
+// once no matter how many segments changed.
+func (s Refresher) applySegments(ctx context.Context, msg domain.SSEMessage, updated []domain.Segment) error {
+	env := msg.Environment
 
 	segments, ok := s.segmentRepo.GetSegmentsForEnvironment(ctx, env)
 	if !ok {
 		return fmt.Errorf("failed to get segment for environment %s", env)
 	}
-	replaceSegmentConfig(updatedSegment, &segments)
+	for _, seg := range updated {
+		replaceSegmentConfig(seg, &segments)
+	}
 
 	ctx = ContextWithSSERefresh(ctx, msg, "segments")
 

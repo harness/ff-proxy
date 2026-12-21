@@ -716,7 +716,9 @@ func main() {
 		// If we're running as a Primary Proxy then we do the following
 		//
 		// 1. Subscribe to the Saas SSE stream
-		// 2. Refresh the cache when we receive an SSE event
+		// 2. Refresh the cache when we receive an SSE event. Events for the same flag or segment that arrive
+		//    close together are coalesced and the rest are refreshed in batches so a burst of events doesn't
+		//    rewrite the cache once per event
 		// 3. Forward events we receive on the Saas SSE Stream to read replica Proxy's
 		// 4. Forward events from the Saas SSE stream on to connected SDKs
 		retryQueue := cache.NewRetryQueue(logger, ctx)
@@ -726,8 +728,11 @@ func main() {
 			cache.WithRetrySuccessHandler(retryForwarder),
 			cache.WithSSEPayloadMetrics(ssePayloadMetrics),
 		)
-		redisForwarder := stream.NewForwarder(logger, redisStream, cacheRefresher, stream.WithStreamName(sseStreamTopic))
-		messageHandler = stream.NewForwarder(logger, pushpinStream, redisForwarder)
+		// retryForwarder forwards a message on to read replicas and SDKs, which is what happens once the cache
+		// has been refreshed for it.
+		messageHandler = stream.NewCoalescer(ctx, logger, cacheRefresher, retryForwarder,
+			stream.WithCoalescerMetrics(stream.NewCoalescerMetrics(promReg)),
+		)
 
 		pollingStatus := stream.NewPollingStatusMetric(promReg)
 
