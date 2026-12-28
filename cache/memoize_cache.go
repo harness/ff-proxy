@@ -23,7 +23,7 @@ type memoizeMetrics interface {
 	cacheMarshalInc()
 
 	// cacheHitWithUnmarshalInc increments a counter whenever we've found the raw bytes in the memoize cache but have
-	// still had to perform an unmarshal. This shouldn't happen but this counter will let us know if it is occuring
+	// still had to perform an unmarshal. This shouldn't happen but this counter will let us know if it is occurring
 	cacheHitWithUnmarshalInc()
 }
 

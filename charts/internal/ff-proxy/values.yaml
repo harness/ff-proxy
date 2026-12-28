@@ -285,7 +285,7 @@ config:
 
 secrets:
   default:
-    # Used by the Proxy to sign the JWT tokens it creates and returns to SDKs when they authenticate with the Proxy. The Proxy then checks that the token provided in any subsequent reqeusts by SDKs has been signed with this secret to ensure auth tokens can't be spoofed.
+    # Used by the Proxy to sign the JWT tokens it creates and returns to SDKs when they authenticate with the Proxy. The Proxy then checks that the token provided in any subsequent requests by SDKs has been signed with this secret to ensure auth tokens can't be spoofed.
     AUTH_SECRET: ""
     # The ProxyKey you want to configure your Proxy to use
     PROXY_KEY: ""

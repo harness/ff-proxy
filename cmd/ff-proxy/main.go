@@ -823,7 +823,7 @@ func main() {
 	)
 
 	// We want to be able to expose prometheus metrics on a different server than the
-	// main Proxy server but also need to maintain backwards compatability. By default,
+	// main Proxy server but also need to maintain backwards compatibility. By default,
 	// the prometheusPort is set to the same value as the main Proxy server port
 	// which means the default behaviour is for Prometheus metrics to be exposed on the
 	// main Proxy server

@@ -59,7 +59,7 @@ func NewService(logger log.StructuredLogger, featureRepo repository.FeatureFlagR
 	l := logger.With("component", "ExportService")
 
 	// The AuthRepo will give us back a map of hashed API keys to environments but the apikeys will be prefixed
-	// with 'auth-key'. The code that loads the authconfig in from the exported file expectes hashed api keys
+	// with 'auth-key'. The code that loads the authconfig in from the exported file expects hashed api keys
 	// with no prefixes so we remove them here to avoid any issues reading config in from the exported file.
 	authc := map[domain.AuthAPIKey]string{}
 	for key, env := range authConfig {

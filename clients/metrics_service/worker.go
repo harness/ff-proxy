@@ -58,7 +58,7 @@ func (w Worker) Start(ctx context.Context) {
 	go w.postMetrics(ctx)
 }
 
-// subscribe starts a single thread that subcribes to a redis stream and writes
+// subscribe starts a single thread that subscribes to a redis stream and writes
 // events coming off the stream to a channel.
 func (w Worker) subscribe(ctx context.Context) <-chan []byte {
 	out := make(chan []byte)

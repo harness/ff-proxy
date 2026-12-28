@@ -9,7 +9,7 @@ proxyKey:
 ## If set, this parameter takes precedence over "proxyKey".
 existingProxyKey:
 
-# Used by the Proxy to sign the JWT tokens it creates and returns to SDKs when they authenticate with the Proxy. The Proxy then checks that the token provided in any subsequent reqeusts by SDKs has been signed with this secret to ensure auth tokens can't be spoofed.
+# Used by the Proxy to sign the JWT tokens it creates and returns to SDKs when they authenticate with the Proxy. The Proxy then checks that the token provided in any subsequent requests by SDKs has been signed with this secret to ensure auth tokens can't be spoofed.
 authSecret:
 
 # Use existing Secret which stores AUTH_SECRET key instead of creating a new one. The value should be set with the `AUTH_SECRET` key inside the secret.
@@ -252,7 +252,7 @@ readReplica:
     #     claimName: harness-delegate-ng-certs
 
 
-# The url of the FF Client Service running in Harness Saas that the Proxy commuincates with to fetch configuration data
+# The url of the FF Client Service running in Harness Saas that the Proxy communicates with to fetch configuration data
 clientService:
 
 # The url of the FF Metric Service running in Harness Saas that the Proxy forwards SDK metric data onto
@@ -275,16 +275,16 @@ tls:
   # Path to tls key file
   keyPath:
 
-# Contorls whether or not authentication is enforced on the Proxy's endpoints. This is ONLY used for local dev purposes to aid debugging, never set this to true in Production environments
+# Controls whether or not authentication is enforced on the Proxy's endpoints. This is ONLY used for local dev purposes to aid debugging, never set this to true in Production environments
 bypassAuth:
 
-# Contorls the logging level, valid options are INFO, DEBUG & ERROR
+# Controls the logging level, valid options are INFO, DEBUG & ERROR
 logLevel:
 
 # Enables the GCP Cloud Profiler. If you're using the Profiler in GCP to monitor your applications CPU & Memory usage then setting this to true will mean the Proxy will appear there along side your other applications. If you aren't using the GCP Profiler then you can ignore this setting
 gcpProfilerEnabled:
 
-# Enables the golang profiler on port 6060. This is also only used for local development and we don't recommend enabling this in your production envrionments
+# Enables the golang profiler on port 6060. This is also only used for local development and we don't recommend enabling this in your production environments
 pprof:
 
 # Sets the max length of the redis stream that replicas use to send metrics to the Primary

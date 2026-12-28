@@ -33,7 +33,7 @@ func (s SegmentRepo) Get(ctx context.Context, envID string) ([]domain.Segment, e
 	return segments, nil
 }
 
-// GetByIdentifier gets a Segment for a given key and identifer
+// GetByIdentifier gets a Segment for a given key and identifier
 func (s SegmentRepo) GetByIdentifier(ctx context.Context, envID string, identifier string) (domain.Segment, error) {
 	segment := domain.Segment{}
 	key := domain.NewSegmentKey(envID, identifier)

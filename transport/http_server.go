@@ -82,7 +82,7 @@ func (h *HTTPServer) Serve() error {
 	return h.server.ListenAndServe()
 }
 
-// Shutdown gracefully shutsdown the server
+// Shutdown gracefully shuts down the server
 func (h *HTTPServer) Shutdown(ctx context.Context) error {
 	h.log.Info("shutting down http server", "addr", h.server.Addr)
 	return h.server.Shutdown(ctx)

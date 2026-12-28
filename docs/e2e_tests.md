@@ -1,6 +1,6 @@
 # E2E Tests
 
-The E2E test suite has a few differnet modes that it can run in, howver Proxy V2 only supports one of these modes while Proxy V1 supports all of these modes
+The E2E test suite has a few different modes that it can run in, however Proxy V2 only supports one of these modes while Proxy V1 supports all of these modes
 
 **supported modes**
 
