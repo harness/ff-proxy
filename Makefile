@@ -19,7 +19,7 @@ ifndef GIT_TAG
 endif
 
 dep: $(deps) ## Install the deps required to generate code and build feature flags
-	@echo "Installing dependances"
+	@echo "Installing dependencies"
 	@go mod download
 
 tools: $(tools) ## Install tools required for the build

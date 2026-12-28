@@ -36,7 +36,7 @@ func WithOnDisconnect(fn func()) func(s *Stream) {
 	}
 }
 
-// WithBackoff is an optional func for seeting the backoff duration
+// WithBackoff is an optional func for setting the backoff duration
 func WithBackoff(b backoff.BackOff) func(s *Stream) {
 	return func(s *Stream) {
 		s.backoff = b

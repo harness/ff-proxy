@@ -1,6 +1,6 @@
 # Reverse Proxy
 
-This exmaple runs the Relay Proxy with an nginx reverse Proxy sitting between it and Harness Saas.
+This example runs the Relay Proxy with an nginx reverse Proxy sitting between it and Harness Saas.
 
 ## Configure Proxy
 

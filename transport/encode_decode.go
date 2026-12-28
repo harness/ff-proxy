@@ -135,7 +135,7 @@ func decodeHealthRequest(_ echo.Context, _ log.Logger) (interface{}, error) {
 	return nil, nil
 }
 
-// decodeGetFeatureConfigisRequest decodes GET /client/env/{environmentUUID}/feature-configs requests
+// decodeGetFeatureConfigsRequest decodes GET /client/env/{environmentUUID}/feature-configs requests
 // into a domain.FeatureConfigRequest that can be passed to the ProxyService
 func decodeGetFeatureConfigsRequest(c echo.Context, l log.Logger) (interface{}, error) {
 	envID := c.Param("environment_uuid")
@@ -307,7 +307,7 @@ var (
 	nameRegex       = regexp.MustCompile(`^[\p{L}\d .@_-]*$`)
 )
 
-// IsIdentifierValid determine is an identifier confirms to the required format
+// IsIdentifierValid determines if an identifier conforms to the required format
 // returns true if the identifier is valid, otherwise this will return false
 func isIdentifierValid(identifier string) bool {
 	if identifier == "" {
@@ -316,7 +316,7 @@ func isIdentifierValid(identifier string) bool {
 	return identifierRegex.MatchString(identifier)
 }
 
-// IsNameValid determine if the name confirms to the required format
+// IsNameValid determines if the name conforms to the required format
 // returns true if the name is valid, otherwise will return false
 func isNameValid(name string) bool {
 	if name == "" {

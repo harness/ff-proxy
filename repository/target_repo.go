@@ -40,7 +40,7 @@ func (t TargetRepo) Get(ctx context.Context, envID string) ([]domain.Target, err
 	return targets, nil
 }
 
-// GetByIdentifier gets a Target for a given key and identifer
+// GetByIdentifier gets a Target for a given key and identifier
 func (t TargetRepo) GetByIdentifier(ctx context.Context, envID string, identifier string) (domain.Target, error) {
 	target := domain.Target{}
 	key := domain.NewTargetKey(envID, identifier)

@@ -372,7 +372,7 @@ func (s Refresher) handleAddAPIKeyEvent(ctx context.Context, env, apiKey string)
 		return err
 	}
 
-	// add key to the invetnory if does not exits
+	// add key to the inventory if it does not exist
 	return s.inventory.Patch(ctx, s.config.Key(), func(assets map[string]int64) (map[string]int64, error) {
 		apiKeyEntry := string(domain.NewAuthAPIKey(apiKey))
 		apiConfigsEntry := string(domain.NewAPIConfigsKey(env))

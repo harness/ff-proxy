@@ -88,7 +88,7 @@ func (a AuthRepo) RemoveAllKeysForEnvironment(ctx context.Context, envID string)
 		return fmt.Errorf("unable to get apiKeys for environment %s: %w", envID, err)
 	}
 
-	// append the entry for the list of keys assocaited with environments
+	// append the entry for the list of keys associated with environments
 	// we do that to delete them all in the next step.
 	key := domain.NewAPIConfigsKey(envID)
 	apiKeys = append(apiKeys, string(key))

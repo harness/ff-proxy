@@ -269,7 +269,7 @@ func NewStreamHealthMetrics(next Health, r prometheus.Registerer) Health {
 		hostName: hostName,
 		gauge: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			// Tracks the health of Proxy streaming i.e. are we connected to Saas stream and
-			// are SDKs connected to Replica streams. Or are we disconnected fromm Saas & polling
+			// are SDKs connected to Replica streams. Or are we disconnected from Saas & polling
 			// in which case SDKs would also be disconnected from replicas and polling
 			Name: "ff_proxy_stream_health",
 			Help: "Tracks the health of Proxy streaming i.e. is the Proxy connected to the Saas stream & are sdks connected to the Replica streams",

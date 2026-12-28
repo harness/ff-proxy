@@ -16,7 +16,7 @@ func NewFeatureConfigKey(envID string, identifier string) FeatureFlagKey {
 	return FeatureFlagKey(fmt.Sprintf("env-%s-feature-config-%s", envID, identifier))
 }
 
-// NewFeatureConfigsKey creates a FeatureFlagKey from and environmet
+// NewFeatureConfigsKey creates a FeatureFlagKey from an environment
 func NewFeatureConfigsKey(envID string) FeatureFlagKey {
 	return FeatureFlagKey(fmt.Sprintf("env-%s-feature-configs", envID))
 }

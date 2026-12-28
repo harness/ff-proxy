@@ -110,16 +110,16 @@ func (c Client) AuthenticateProxyKey(ctx context.Context, key string) (domain.Au
 
 		switch resp.StatusCode() {
 		case http.StatusInternalServerError:
-			return domain.AuthenticateProxyKeyResponse{}, fmt.Errorf("%w: recevied 500 from Harness SaaS authenticating ProxyKey: %s", ErrInternal, maskedKey)
+			return domain.AuthenticateProxyKeyResponse{}, fmt.Errorf("%w: received 500 from Harness SaaS authenticating ProxyKey: %s", ErrInternal, maskedKey)
 		case http.StatusNotFound:
 			return domain.AuthenticateProxyKeyResponse{}, fmt.Errorf("%w: received 404 from SaaS authenticating ProxyKey: %s", ErrNotFound, maskedKey)
 		case http.StatusUnauthorized:
-			return domain.AuthenticateProxyKeyResponse{}, fmt.Errorf("%w: received unauthorised response from SaaS authenticatin ProxyKey: %s", ErrUnauthorized, maskedKey)
+			return domain.AuthenticateProxyKeyResponse{}, fmt.Errorf("%w: received unauthorised response from SaaS authenticating ProxyKey: %s", ErrUnauthorized, maskedKey)
 		case http.StatusForbidden:
 			return domain.AuthenticateProxyKeyResponse{}, fmt.Errorf("%w: received forbidden response from SaaS authenticating ProxyKey: %s", ErrUnauthorized, maskedKey)
 
 		default:
-			return domain.AuthenticateProxyKeyResponse{}, fmt.Errorf("%w: unexpected error authenticatin proxy key: %s", ErrInternal, maskedKey)
+			return domain.AuthenticateProxyKeyResponse{}, fmt.Errorf("%w: unexpected error authenticating proxy key: %s", ErrInternal, maskedKey)
 		}
 	}
 
